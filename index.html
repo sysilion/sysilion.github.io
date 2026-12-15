@@ -3,8 +3,50 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title> by Bizu </title>
+    <title>Bizu · 개발 노트와 도구 모음</title>
+    <meta name="description" content="Bizu의 개인 허브. 개발 블로그와 위키, GitHub, Task Tracker·서브컬쳐 타임라인 같은 직접 만든 웹 도구로 가는 입구입니다.">
+    <meta name="author" content="Bizu">
+    <meta name="robots" content="index, follow">
+    <meta name="theme-color" content="#f8fafc">
+    <link rel="canonical" href="https://bizu.is-a.dev/">
+
+    <!-- Open Graph / Twitter: 링크 공유 시 미리보기 -->
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Bizu">
+    <meta property="og:locale" content="ko_KR">
+    <meta property="og:url" content="https://bizu.is-a.dev/">
+    <meta property="og:title" content="Bizu · 개발 노트와 도구 모음">
+    <meta property="og:description" content="개발 블로그와 위키, GitHub, 직접 만든 웹 도구로 가는 입구.">
+    <meta name="twitter:card" content="summary">
+    <meta name="twitter:title" content="Bizu · 개발 노트와 도구 모음">
+    <meta name="twitter:description" content="개발 블로그와 위키, GitHub, 직접 만든 웹 도구로 가는 입구.">
+
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "WebSite",
+                "@id": "https://bizu.is-a.dev/#website",
+                "url": "https://bizu.is-a.dev/",
+                "name": "Bizu",
+                "inLanguage": "ko-KR",
+                "publisher": { "@id": "https://bizu.is-a.dev/#person" }
+            },
+            {
+                "@type": "Person",
+                "@id": "https://bizu.is-a.dev/#person",
+                "name": "Bizu",
+                "url": "https://bizu.is-a.dev/",
+                "sameAs": ["https://github.com/sysilion"]
+            }
+        ]
+    }
+    </script>
+
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+    <link rel="preconnect" href="https://api.tumblr.com">
     <script src="favicon-flame.js" defer></script>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css" />
@@ -51,7 +93,23 @@
 
     <div class="bg-overlay"></div>
 
-    <div class="max-w-2xl w-full">
+    <main class="max-w-2xl w-full">
+        <h1 class="sr-only">Bizu · 개발 노트와 도구 모음</h1>
+
+        <!-- 타일은 JS로 그린다. JS 없이 읽는 크롤러·사용자를 위한 일반 링크 목록 -->
+        <noscript>
+            <nav aria-label="사이트 링크" class="glass border border-slate-200 rounded-2xl p-6 text-sm leading-7">
+                <ul>
+                    <li><a href="https://bizu.is-a.dev/blog/">Blog: 개발 노트와 위키</a></li>
+                    <li><a href="https://github.com/sysilion" rel="me">GitHub (sysilion)</a></li>
+                    <li><a href="task-tracker/">Task Tracker: 체크리스트와 알람</a></li>
+                    <li><a href="subculture-timeline/">서브컬쳐 타임라인</a></li>
+                    <li><a href="redtable_point/">Red Table Map</a></li>
+                    <li><a href="moviehub/">MovieHub</a></li>
+                </ul>
+            </nav>
+        </noscript>
+
         <div id="link-container" class="grid grid-cols-2 sm:grid-cols-4 gap-6">
             </div>
 
@@ -61,7 +119,7 @@
                     </div>
             </div>
         </div>
-    </div>
+    </main>
 
     <script>
         // 1. 링크 데이터 관리 (여기만 수정하면 버튼이 추가됩니다)
@@ -109,7 +167,7 @@
 
             container.innerHTML += link.toggle
                 ? `<button type="button" data-toggle="${link.toggle}" aria-expanded="false" aria-controls="${link.toggle}-panel" class="tools-toggle ${tileClass}">${tileInner}${caret}</button>`
-                : `<a href="${link.url}" target="_blank" rel="noopener noreferrer" class="${tileClass}">${tileInner}</a>`;
+                : `<a href="${link.url}" target="_blank" rel="noopener noreferrer${isGithub ? ' me' : ''}" class="${tileClass}">${tileInner}</a>`;
         });
 
         // 2-1. Tools 목록 생성

@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://bizu.is-a.dev/sitemap.xml
+Sitemap: https://bizu.is-a.dev/blog/sitemap.xml
