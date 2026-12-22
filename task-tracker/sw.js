@@ -1,93 +1,70 @@
-let alarmSchedule = null;
-let alarmCheckInterval = null;
-let firedToday = false;
+/*
+ * 오프라인 열기 전용 서비스 워커.
+ * 열 때마다 파일 묶음을 새로 확인하고, 실패하거나 느리면 마지막으로 받아 둔 묶음으로 연다.
+ * 알람은 페이지가 열려 있을 때 app.js 가 처리한다.
+ */
+const CACHE = 'task-tracker-shell';
+const OPEN_TIMEOUT_MS = 3000;     // 페이지가 기다리고 있으므로 짧게
+const INSTALL_TIMEOUT_MS = 60000; // 뒤에서 받으므로 느린 회선도 기다린다
+const SHELL = [
+    './',
+    'style.css',
+    'app.js',
+    'schedule.js',
+    'data.js',
+    'store.js',
+    'alarm-worker.js',
+    'manifest.json',
+    'icon.svg',
+    'icon-512.png',
+    '../favicon.svg',
+    '../favicon-flame.js'
+].map(path => new URL(path, self.registration.scope).href);
 
 self.addEventListener('install', event => {
-  event.waitUntil(self.skipWaiting());
+    event.waitUntil(refreshShell(INSTALL_TIMEOUT_MS).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', event => {
-  event.waitUntil(self.clients.claim());
-  loadAlarmSchedule();
+    event.waitUntil(self.clients.claim());
 });
+
+/**
+ * 파일을 전부 받았을 때만 한꺼번에 바꾼다. 일부만 바뀌면 새 파일과 옛 파일이 섞여 앱이 열리지 않을 수 있다.
+ */
+async function refreshShell(timeoutMs) {
+    const signal = AbortSignal.timeout(timeoutMs);
+    const files = await Promise.all(SHELL.map(async url => {
+        const response = await fetch(url, { cache: 'no-cache', signal });
+        if (!response.ok) throw new Error(`${response.status} ${url}`);
+        // max-age 가 남아 있으면 브라우저 메모리 캐시가 서비스 워커를 건너뛰고 옛 파일을 다시 쓴다
+        const headers = { 'Content-Type': response.headers.get('Content-Type'), 'Cache-Control': 'no-cache' };
+        return [url, new Response(await response.arrayBuffer(), { headers })];
+    }));
+    const cache = await caches.open(CACHE);
+    await Promise.all(files.map(([url, response]) => cache.put(url, response)));
+}
+
+async function respond(url, isNavigation) {
+    // 페이지를 열 때만 갱신하고, 그 페이지가 부르는 파일은 같은 묶음에서 꺼낸다
+    if (isNavigation) await refreshShell(OPEN_TIMEOUT_MS).catch(() => {});
+    const cache = await caches.open(CACHE);
+    return (await cache.match(url)) ?? fetch(url);
+}
 
 self.addEventListener('fetch', event => {
-  event.respondWith(fetch(event.request));
+    if (event.request.method !== 'GET') return;
+    const url = new URL(event.request.url);
+    url.search = '';
+    url.hash = '';
+    if (url.href === `${SHELL[0]}index.html`) url.href = SHELL[0];
+    if (SHELL.includes(url.href)) event.respondWith(respond(url.href, event.request.mode === 'navigate'));
 });
 
-self.addEventListener('message', event => {
-  const { type, time } = event.data;
-  if (type === 'set') {
-    alarmSchedule = time;
-    firedToday = false;
-    if (!alarmCheckInterval) {
-      startAlarmCheck();
-    }
-  } else if (type === 'cancel') {
-    alarmSchedule = null;
-    firedToday = false;
-    if (alarmCheckInterval) {
-      clearInterval(alarmCheckInterval);
-      alarmCheckInterval = null;
-    }
-  }
+self.addEventListener('notificationclick', event => {
+    event.notification.close();
+    event.waitUntil(
+        self.clients.matchAll({ type: 'window' })
+            .then(clients => (clients[0] ? clients[0].focus() : self.clients.openWindow('./')))
+    );
 });
-
-function loadAlarmSchedule() {
-  // 페이지가 없을 때 IndexedDB 또는 localStorage를 통해 알람 정보 로드
-  try {
-    const stored = self.registration.scope;
-    // Service Worker는 localStorage에 접근 불가하므로, 클라이언트로부터 메시지 대기
-    if (alarmSchedule && !alarmCheckInterval) {
-      startAlarmCheck();
-    }
-  } catch (error) {
-    console.error('알람 정보 로드 실패', error);
-  }
-}
-
-function startAlarmCheck() {
-  if (alarmCheckInterval) clearInterval(alarmCheckInterval);
-  alarmCheckInterval = setInterval(checkAlarm, 1000); // 1초마다 확인 (더 정확한 감지)
-  checkAlarm(); // 즉시 확인
-}
-
-function checkAlarm() {
-  if (!alarmSchedule) return;
-  
-  const now = new Date();
-  const hours = now.getHours();
-  const minutes = now.getMinutes();
-  const seconds = now.getSeconds();
-  
-  // 시간과 분이 일치하고 초가 0~9 사이일 때만 알람 발동 (중복 방지)
-  if (hours === alarmSchedule.hour && minutes === alarmSchedule.minute && seconds < 10) {
-    if (!firedToday) {
-      firedToday = true;
-      triggerAlarm();
-    }
-  } else if (hours === 0 && minutes === 0 && seconds < 10) {
-    firedToday = false;
-  }
-}
-
-function triggerAlarm() {
-  const label = alarmSchedule.label || '설정된 시간';
-  const title = 'Task Tracker 알람';
-  const options = {
-    body: `${label}에 알림이 도착했습니다.`,
-    icon: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxOTIgMTkyIj48cmVjdCB3aWR0aD0iMTkyIiBoZWlnaHQ9IjE5MiIgcng9IjM2IiBmaWxsPSIjN2MzYWVkIi8+PHRleHQgeD0iNTAlIiB5PSI1NCUiIGRvbWluYW50LWJhc2VsaW5lPSJtaWRkbGUiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZvbnQtZmFtaWx5PSJQcmV0ZW5kYXJkLCBzYW5zLXNlcmlmIiBmb250LXNpemU9Ijg4IiBmaWxsPSIjZmZmIj5OPC90ZXh0Pjwvc3ZnPg==',
-    badge: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxOTIgMTkyIj48cmVjdCB3aWR0aD0iMTkyIiBoZWlnaHQ9IjE5MiIgcng9IjM2IiBmaWxsPSIjN2MzYWVkIi8+PHRleHQgeD0iNTAlIiB5PSI1NCUiIGRvbWluYW50LWJhc2VsaW5lPSJtaWRkbGUiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZvbnQtZmFtaWx5PSJQcmV0ZW5kYXJkLCBzYW5zLXNlcmlmIiBmb250LXNpemU9Ijg4IiBmaWxsPSIjZmZmIj5OPC90ZXh0Pjwvc3ZnPg==',
-    tag: 'task-tracker-alarm',
-    requireInteraction: true
-  };
-
-  self.registration.showNotification(title, options);
-  
-  // 열린 클라이언트에도 알림
-  self.clients.matchAll().then(clients => {
-    clients.forEach(client => {
-      client.postMessage({ type: 'alarm', label });
-    });
-  });
-}
