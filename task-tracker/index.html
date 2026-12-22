@@ -42,6 +42,8 @@
             </a>
         </header>
 
+        <p id="sync-alert" class="sync-alert" role="status"></p>
+
         <div class="tabbar">
             <div id="tabs" class="tabs" role="tablist" aria-label="할 일 목록"></div>
             <button id="add-list" class="button quiet add-list" type="button" aria-label="탭 추가" title="탭 추가">
@@ -85,6 +87,7 @@
 
     <dialog id="task-dialog" aria-labelledby="task-dialog-title"></dialog>
     <dialog id="list-dialog" aria-labelledby="list-dialog-title"></dialog>
+    <dialog id="sync-dialog" aria-labelledby="sync-dialog-title"></dialog>
     <input id="import-file" type="file" accept="application/json,.json" hidden>
     <div id="toast" class="toast" role="status"></div>
 </body>
