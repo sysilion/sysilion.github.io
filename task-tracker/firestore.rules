@@ -1,0 +1,32 @@
+rules_version = '2';
+
+// Task Tracker 동기화. 사용자마다 trackers/{uid} 문서 하나만 쓴다.
+// 여기에 적지 않은 경로와 동작(목록 조회, 하위 컬렉션 등)은 모두 거부된다.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /trackers/{uid} {
+      function isOwner() {
+        return request.auth != null
+          && request.auth.uid == uid
+          && request.auth.token.firebase.sign_in_provider == 'google.com';
+      }
+
+      // data 는 앱이 검증하는 JSON 글자다. 크기 한도는 merge.js 의 MAX_BYTES 와 같다.
+      function isValid(doc) {
+        return doc.keys().hasOnly(['format', 'data'])
+          && doc.keys().hasAll(['format', 'data'])
+          && doc.format is int
+          && doc.format >= 1
+          && doc.data is string
+          && doc.data.size() > 0
+          && doc.data.toUtf8().size() <= 524288;
+      }
+
+      allow get, delete: if isOwner();
+      allow create: if isOwner() && isValid(request.resource.data);
+      // 새 형식으로 올린 문서를 예전 버전의 앱이 옛 형식으로 되돌리지 못하게 한다
+      allow update: if isOwner() && isValid(request.resource.data)
+        && request.resource.data.format >= resource.data.format;
+    }
+  }
+}

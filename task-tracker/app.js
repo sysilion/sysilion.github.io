@@ -37,6 +37,9 @@ let pressedButton = false;  // 줄 안의 버튼을 누른 채 움직여도 끌�
 let undoItems = [];         // 아직 되돌릴 수 있는 삭제. 이 창에만 있고 저장하지 않는다.
 let installPrompt = null;
 let liveLabels = [];        // 설정 화면을 다시 그리지 않고 갱신할 문구들
+let redrawPending = false;  // 끌기나 입력이 끝나면 다시 그린다
+let pointerDown = false;
+let syncPanel = null;       // 동기화를 켰거나 설정을 열었을 때만 불러온다 (sync-ui.js)
 
 // --- DOM 도우미 -----------------------------------------------------------------
 
@@ -73,6 +76,14 @@ function select(options, value, props = {}) {
     return node;
 }
 
+// 펼쳐 둔 목록이 닫히지 않도록 달라졌을 때만 바꾼다
+function setOptions(node, options) {
+    const key = JSON.stringify(options);
+    if (node.dataset.options === key) return;
+    node.dataset.options = key;
+    node.replaceChildren(...options.map(([id, label]) => h('option', { value: id }, label)));
+}
+
 /** 다시 그려도 키보드 위치를 잃지 않게 한다. fallback: 있던 요소가 사라졌을 때 옮겨 갈 곳 */
 function keepFocus(draw, fallback) {
     const key = document.activeElement?.dataset?.focus;
@@ -105,6 +116,7 @@ const NOTICES = {
     migrated: '예전 데이터를 새 형식으로 옮겼습니다. 원본은 설정의 데이터 구역에서 내려받을 수 있습니다.',
     'legacy-failed': '예전 데이터를 읽지 못해 새로 시작합니다. 원본은 지우지 않았고 설정의 데이터 구역에서 내려받을 수 있습니다.',
     broken: '저장된 데이터가 손상되어 새로 시작합니다. 손상된 원본은 설정의 데이터 구역에서 내려받을 수 있습니다.',
+    recovered: '이 브라우저의 데이터를 읽지 못해 마지막으로 동기화한 내용으로 되살렸습니다.',
     'write-failed': '이 브라우저에 저장하지 못했습니다. 창을 닫으면 지금 바꾼 내용이 사라집니다.'
 };
 
@@ -113,14 +125,29 @@ function load(now) {
     state = loaded.state;
     canSave = loaded.canSave;
     savedText = read(storage, KEYS.state);
-    if (loaded.notice) showNotice(NOTICES[loaded.notice]);
+    const lost = savedText === null || loaded.notice === 'broken';
+    const recovered = lost ? syncPanel?.sync.recover(state, now) : null;
+    if (recovered) {
+        state = recovered;
+        writeState();
+    }
+    if (recovered) showNotice(NOTICES.recovered);
+    else if (loaded.notice) showNotice(NOTICES[loaded.notice]);
+}
+
+function writeState() {
+    const text = JSON.stringify(state);
+    const written = canSave && write(storage, KEYS.state, text);
+    if (written) savedText = text;
+    else showNotice(NOTICES['write-failed']);
+    return written;
 }
 
 function save() {
-    const text = JSON.stringify(state);
-    if (canSave && write(storage, KEYS.state, text)) savedText = text;
-    else showNotice(NOTICES['write-failed']);
+    if (writeState()) syncPanel?.sync.changed(state);
 }
+
+const resetNow = now => applyResets(state, now, syncPanel?.sync.checkerAt(now));
 
 // 잠들었다 깨어난 창이 다른 창에서 바꾼 내용을 옛 상태로 덮어쓰지 않도록 한다
 function syncFromStorage(now) {
@@ -137,12 +164,82 @@ function syncFromStorage(now) {
 function update(mutate) {
     const now = new Date();
     syncFromStorage(now);
-    const before = applyResets(state, now).state;
+    const before = resetNow(now).state;
     const draft = structuredClone(before);
     mutate(draft);
     state = rebaseResets(before, draft, now);
     silenceNewAlarms(before, now);
     save();
+}
+
+// --- 밖에서 온 변경 ----------------------------------------------------------------
+// 다른 창이나 다른 기기의 변경, 자동 초기화는 사용자가 무엇을 하는 중에도 들어온다.
+
+/** 끄는 중이거나 누르는 중이거나 설정에 글을 쓰는 중이면 화면을 바꾸지 않는다 */
+function isBusy() {
+    const focused = document.activeElement;
+    const typing = $('settings').contains(focused) && focused.matches('select, input:not([type="checkbox"])');
+    return draggedTaskId !== null || pointerDown || typing;
+}
+
+function refresh() {
+    redrawPending = isBusy();
+    if (redrawPending) return;
+    applyAppearance();
+    if (inSettings()) drawSettings();
+    else drawList();
+}
+
+const refreshIfPending = () => { if (redrawPending) refresh(); };
+
+document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+for (const type of ['pointerup', 'pointercancel']) {
+    // 누른 버튼의 click 이 먼저 처리되게 한다
+    document.addEventListener(type, () => setTimeout(() => { pointerDown = false; refreshIfPending(); }), true);
+}
+document.addEventListener('focusout', () => setTimeout(refreshIfPending));
+
+/** 여러 항목이 한꺼번에 사라지는 변경이면 이 기기의 데이터를 자동 백업에 남긴 뒤 바꾼다 */
+const BACKUP_WHEN_REMOVED = 5;
+function applySynced(next) {
+    if (JSON.stringify(next) === JSON.stringify(state)) return true;
+    const kept = new Set(next.lists.flatMap(({ tasks }) => tasks.map(({ id }) => id)));
+    const removed = state.lists.flatMap(({ tasks }) => tasks).filter(({ id }) => !kept.has(id)).length;
+    if (removed >= BACKUP_WHEN_REMOVED && !writeBackup(storage, KEYS.backupChange, JSON.stringify(state))) return false;
+    const before = state;
+    state = next;
+    silenceNewAlarms(before, new Date());
+    const written = writeState();
+    refresh();
+    return written;
+}
+
+const hasSync = () => read(storage, KEYS.sync) !== null;
+const storagePlace = () => (hasSync() ? '이 브라우저에 저장하고, 위에서 고른 곳에 동기화합니다.' : '모든 내용은 이 브라우저에만 저장됩니다.');
+
+async function loadSync() {
+    if (syncPanel) return;
+    try {
+        const { createSyncPanel } = await import('./sync-ui.js');
+        syncPanel ??= createSyncPanel({
+            storage,
+            ui: { h, row, select, section, keepFocus, toast, openDialog },
+            host: {
+                getState() {
+                    if (syncFromStorage(new Date())) refresh();
+                    return state;
+                },
+                apply: applySynced,
+                backup: texts => texts.every(text => writeBackup(storage, KEYS.backupChange, text)),
+                onStatus() {
+                    const place = document.querySelector('#settings-data > p');
+                    if (place) place.textContent = storagePlace();
+                }
+            }
+        });
+    } catch (error) {
+        console.warn('동기화 기능 로드 실패', error);
+    }
 }
 
 // --- 목록 화면 --------------------------------------------------------------------
@@ -181,7 +278,7 @@ function renderList() {
     $('toggle-done').textContent = revealDone ? '완료한 항목 숨기기' : `완료한 항목 ${total - remaining}개 보기`;
 
     $('quick-category').hidden = !showHeadings;
-    $('quick-category').replaceChildren(...list.categories.map(({ id, name }) => h('option', { value: id }, name)));
+    setOptions($('quick-category'), list.categories.map(({ id, name }) => [id, name]));
     $('quick-category').value = list.lastCategoryId;
 }
 
@@ -203,7 +300,7 @@ function renderTabs() {
     tabs.scrollLeft = scrollLeft;
     $('panel').setAttribute('aria-labelledby', `tab-${state.activeListId}`);
 
-    $('tab-jump').replaceChildren(...state.lists.map(list => h('option', { value: list.id }, `${list.name} (${remainingCount(list)})`)));
+    setOptions($('tab-jump'), state.lists.map(list => [list.id, `${list.name} (${remainingCount(list)})`]));
     $('tab-jump').value = state.activeListId;
     updateTabOverflow();
 }
@@ -255,6 +352,7 @@ function renderTask(task) {
     item.addEventListener('dragend', () => {
         draggedTaskId = null;
         item.classList.remove('dragging');
+        refreshIfPending();
     });
     const isAfter = event => event.clientY > item.getBoundingClientRect().top + item.offsetHeight / 2;
     const clearMark = () => item.classList.remove('drop-before', 'drop-after');
@@ -270,6 +368,7 @@ function renderTask(task) {
         clearMark();
         if (!draggedTaskId) return;
         const dragged = draggedTaskId;
+        draggedTaskId = null; // 다시 그리면 이 줄이 사라져 dragend 가 오지 않는다
         const after = isAfter(event);
         editActiveList(list => Object.assign(list, moveTask(list, dragged, task.id, after)));
     });
@@ -434,14 +533,17 @@ function openTaskDialog(id) {
         const text = name.value.trim();
         if (!text) return;
         dialog.close();
+        let found = false;
         update(draft => {
             const from = draft.lists.find(item => item.id === list.id);
             const to = draft.lists.find(item => item.id === target.value);
             const current = from?.tasks.find(item => item.id === id);
             if (!current || !to) return;
-            current.name = text;
+            found = true;
+            // 열어 둔 사이 다른 기기에서 바꾼 값을 되돌리지 않도록 여기서 바꾼 칸만 적는다
+            if (text !== task.name) current.name = text;
             if (from === to) {
-                if (to.categories.some(item => item.id === category.value)) current.categoryId = category.value;
+                if (category.value !== task.categoryId && to.categories.some(item => item.id === category.value)) current.categoryId = category.value;
                 return;
             }
             // 옮겨 간 탭에 같은 이름의 카테고리가 있으면 그대로 따라간다
@@ -451,6 +553,7 @@ function openTaskDialog(id) {
             to.tasks.push(current);
         });
         drawList();
+        if (!found) toast('그 사이 지워졌거나 옮겨진 항목이라 저장하지 못했습니다');
     };
     const remove = () => {
         dialog.close();
@@ -746,11 +849,11 @@ function renderSettings() {
         }, '지금 모두 풀기')));
 
     const backups = [
-        [KEYS.backupChange, '마지막 가져오기·초기화 전'],
+        [KEYS.backupChange, '데이터를 한꺼번에 바꾸기 전'],
         [KEYS.backupLegacy, '예전 버전 원본'],
         [KEYS.backupBroken, '손상된 원본']
     ].flatMap(([key, label]) => listBackups(storage, key).map((backup, index) => ({ ...backup, label: index ? `${label} (${index + 1}번째 최근)` : label })));
-    const data = section('data', '데이터', '모든 내용은 이 브라우저에만 저장됩니다.',
+    const data = section('data', '데이터', storagePlace(),
         h('div', { className: 'actions' },
             h('button', { type: 'button', className: 'button', onclick: () => download(toExport(state, new Date()), 'task-tracker.json') }, '내보내기'),
             h('button', { type: 'button', className: 'button', 'data-focus': 'import', onclick: () => $('import-file').click() }, '가져오기'),
@@ -762,7 +865,8 @@ function renderSettings() {
                 h('button', { type: 'button', className: 'button', 'aria-label': `${label} 백업 내려받기`, onclick: () => download(text, `${key}.json`) }, '내려받기'),
                 h('button', { type: 'button', className: 'button', 'aria-label': `${label} 백업으로 되돌리기`, 'data-focus': key, onclick: () => replaceState(text) }, '되돌리기')))));
 
-    const sections = [general, lists, defaults, perList, data];
+    const sync = syncPanel?.render() ?? section('sync', '동기화', '불러오는 중입니다.');
+    const sections = [general, lists, defaults, perList, sync, data];
     $('settings').replaceChildren(...sections);
     $('settings-nav').replaceChildren(...sections.map(node => {
         const heading = node.querySelector('h2');
@@ -820,6 +924,8 @@ function replaceAll(next) {
     return true;
 }
 
+const syncWarning = () => (hasSync() ? ' 동기화한 다른 기기에도 똑같이 적용됩니다.' : '');
+
 function replaceState(text) {
     let next;
     try {
@@ -829,12 +935,12 @@ function replaceState(text) {
         return;
     }
     const count = next.lists.reduce((sum, list) => sum + list.tasks.length, 0);
-    if (!confirm(`지금 데이터를 탭 ${next.lists.length}개, 항목 ${count}개로 바꿀까요? 지금 데이터는 자동 백업에 남습니다.`)) return;
+    if (!confirm(`지금 데이터를 탭 ${next.lists.length}개, 항목 ${count}개로 바꿀까요? 지금 데이터는 자동 백업에 남습니다.${syncWarning()}`)) return;
     if (replaceAll(next)) toast('데이터를 바꿨습니다');
 }
 
 function resetAll() {
-    if (!confirm('모든 탭, 항목, 설정을 지우고 처음 상태로 되돌릴까요? 지금 데이터는 자동 백업에 남습니다.')) return;
+    if (!confirm(`모든 탭, 항목, 설정을 지우고 처음 상태로 되돌릴까요? 지금 데이터는 자동 백업에 남습니다.${syncWarning()}`)) return;
     if (replaceAll(createDefaultState(new Date()))) toast('처음 상태로 되돌렸습니다');
 }
 
@@ -940,12 +1046,15 @@ function playSound(sound) {
 
 // --- 시작 --------------------------------------------------------------------------
 
+// 동기화를 켠 기기에서만 먼저 불러온다. 초기화가 다른 기기의 새 체크를 풀지 않으려면 동기화 기록이 있어야 한다.
+// 기다리는 동안 이벤트가 먼저 오지 않도록 아래의 이벤트 등록보다 앞에 둔다.
+if (hasSync()) await loadSync();
+
 /** 초기화와 알람을 확인한다. 1초 타이머, 워커, 탭이 다시 보일 때 모두 여기로 온다. */
 function tick() {
     const now = new Date();
     const synced = syncFromStorage(now);
-    if (synced) applyAppearance();
-    const result = applyResets(state, now);
+    const result = resetNow(now);
     if (result.changed) {
         state = result.state;
         save();
@@ -953,13 +1062,9 @@ function tick() {
     }
     checkAlarms(now);
     dropExpiredUndo();
-    if (inSettings()) {
-        if (synced) drawSettings();
-    } else if (synced || result.changed) {
-        drawList();
-    } else {
-        renderCountdown();
-    }
+    syncPanel?.sync.tick();
+    if (synced || (result.changed && !inSettings()) || redrawPending) refresh();
+    else if (!inSettings()) renderCountdown();
 }
 
 function route() {
@@ -972,6 +1077,7 @@ function route() {
     if (settings) {
         settingsListId = state.activeListId;
         renderSettings();
+        if (!syncPanel) loadSync().then(() => { if (inSettings()) syncPanel ? refresh() : $('settings-sync').lastElementChild.replaceChildren('동기화 화면을 불러오지 못했습니다. 인터넷에 연결된 상태에서 새로고침해 주세요.'); });
     } else {
         renderList();
         revealActiveTab();
@@ -1013,14 +1119,24 @@ window.addEventListener('hashchange', () => {
     $(inSettings() ? 'settings-title' : 'open-settings').focus({ preventScroll: true });
 });
 window.addEventListener('storage', event => {
-    if (event.key !== KEYS.state || !syncFromStorage(new Date())) return;
-    applyAppearance();
-    if (inSettings()) drawSettings();
-    else drawList();
+    if (event.key === KEYS.state && syncFromStorage(new Date())) refresh();
+    if (event.key === KEYS.sync) {
+        if (syncPanel) syncPanel.sync.reload();
+        else if (hasSync()) loadSync();
+    }
 });
 window.addEventListener('resize', updateTabOverflow);
 window.addEventListener('pageshow', tick);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+        syncPanel?.sync.flush();
+    } else {
+        tick();
+        syncPanel?.sync.run('focus');
+    }
+});
+window.addEventListener('focus', () => syncPanel?.sync.run('focus'));
+window.addEventListener('online', () => syncPanel?.sync.run('online'));
 window.addEventListener('beforeinstallprompt', event => {
     event.preventDefault();
     installPrompt = event;
@@ -1030,6 +1146,7 @@ load(new Date());
 applyAppearance();
 route();
 tick();
+syncPanel?.sync.start();
 setInterval(() => { if (!document.hidden) tick(); }, 1000);
 try {
     new Worker('alarm-worker.js').onmessage = tick;

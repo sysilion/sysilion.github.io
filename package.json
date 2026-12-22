@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
+    "test:rules": "npx --yes firebase-tools@16.0.1 emulators:exec --config task-tracker/firebase.json --project demo-task-tracker --only firestore \"node --test task-tracker/test/firestore.rules.test.js\"",
     "build:css": "npx --yes tailwindcss@3.4.17 --content index.html -o hub.css --minify"
   }
 }

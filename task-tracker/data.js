@@ -31,6 +31,9 @@ const VALIDATORS = {
     display: { countdown: isBoolean, progress: isBoolean, hideDone: isBoolean }
 };
 
+export const isValidSetting = (group, field, value) => Object.hasOwn(VALIDATORS, group)
+    && Object.hasOwn(VALIDATORS[group], field) && VALIDATORS[group][field](value);
+
 let idCounter = 0;
 export function newId() {
     idCounter += 1;
@@ -45,7 +48,8 @@ const cleanName = (value, fallback) => {
 // 비었거나 앞에서 이미 나온 id 는 새로 만든다. 같은 id 가 둘이면 체크·삭제가 함께 걸린다.
 function uniqueId(value, used) {
     let id = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
-    if (!id || used.has(id)) id = newId();
+    // 'constructor' 같은 이름은 동기화 문서의 키로 쓸 수 없다
+    if (!id || id in Object.prototype || used.has(id)) id = newId();
     used.add(id);
     return id;
 }
@@ -251,16 +255,20 @@ export function toExport(state, now) {
 
 export const remainingCount = list => list.tasks.filter(task => !task.done).length;
 
-/** 경계를 넘긴 탭의 체크를 푼다. 바뀐 것이 없으면 같은 객체를 돌려준다. */
-export function applyResets(state, now) {
+/**
+ * 경계를 넘긴 탭의 체크를 푼다. 바뀐 것이 없으면 같은 객체를 돌려준다.
+ * isChecked: 경계 뒤에 한 체크인지 아는 경우(동기화) 그 체크는 남긴다
+ */
+export function applyResets(state, now, isChecked = () => false) {
     const time = now.getTime();
     const resetLists = [];
     let changed = false;
     const lists = state.lists.map(list => {
         if (needsReset(effectiveSettings(state, list).reset, list.lastResetAt, now)) {
             changed = true;
-            if (list.tasks.some(task => task.done)) resetLists.push(list.name);
-            return { ...list, lastResetAt: time, tasks: list.tasks.map(task => ({ ...task, done: false })) };
+            const tasks = list.tasks.map(task => ({ ...task, done: task.done && isChecked(task.id) }));
+            if (tasks.some((task, index) => task.done !== list.tasks[index].done)) resetLists.push(list.name);
+            return { ...list, lastResetAt: time, tasks };
         }
         // 시계가 앞서 있던 동안의 기록은 지금으로 당겨야 다음 초기화가 밀리지 않는다
         if (list.lastResetAt > time) {

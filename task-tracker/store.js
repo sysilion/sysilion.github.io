@@ -9,6 +9,10 @@ export const KEYS = {
     backupLegacy: 'task_tracker_backup_legacy',
     backupBroken: 'task_tracker_backup_broken',
     backupChange: 'task_tracker_backup_before_change',
+    // 동기화를 켰을 때만 생기고, 연결을 끊으면 지운다. 토큰은 여기에만 있고 내보내기·백업·동기화 데이터에 들어가지 않는다.
+    sync: 'task_tracker_sync',
+    syncDoc: 'task_tracker_sync_doc',
+    syncToken: 'task_tracker_sync_token',
     // 예전 버전이 쓰던 키. 읽기만 하고 지우지 않는다.
     legacyState: 'nte_tasks_v2',
     legacyCategory: 'nte_category',
@@ -31,6 +35,12 @@ export function read(storage, key) {
     } catch {
         return null;
     }
+}
+
+export function erase(storage, key) {
+    try {
+        storage.removeItem(key);
+    } catch { /* 저장소가 막힌 환경에는 지울 것도 없다 */ }
 }
 
 const backupSlots = key => [key, `${key}_2`, `${key}_3`];
