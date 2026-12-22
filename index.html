@@ -46,14 +46,13 @@
 
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-    <link rel="preconnect" href="https://api.tumblr.com">
     <script src="favicon-flame.js" defer></script>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css" />
     <style>
         body { font-family: "Pretendard", sans-serif; overflow-x: hidden; }
         .glass { background: rgba(255, 255, 255, 0.75); backdrop-filter: blur(12px); }
-        .bg-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.05); z-index: -1; }
+        .bg-overlay { position: fixed; inset: 0; background: url('hub-background.svg') center bottom / cover no-repeat; z-index: -1; }
 
         /* Tools 목록 펼침: 0fr -> 1fr 로 높이를 자연스럽게 전환 */
         .collapsible {
@@ -194,35 +193,6 @@
                 setTimeout(() => toolsPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 420);
             }
         });
-
-        // 3. 배경 GIF 로직 (최신 Fetch API 사용)
-        async function updateBackground() {
-            // 숨은 탭에서는 API·GIF 요청을 건너뛰고 타이머만 유지
-            if (document.hidden) { setTimeout(updateBackground, 5000); return; }
-            try {
-                const randomBefore = 1298394752 + Math.round(Math.random() * 148438904);
-                const response = await fetch(`https://api.tumblr.com/v2/tagged?api_key=P67Pssx8RaDZEXNtYhuhnW55CgRzCKXGVXSnFmLZSse9Ollvek&tag=gif&before=${randomBefore}&limit=1`);
-                const data = await response.json();
-                
-                const gifUrl = data.response?.[0]?.photos?.[0]?.original_size?.url;
-                if (gifUrl) {
-                    const img = new Image();
-                    img.src = gifUrl;
-                    img.id = "BG";
-                    img.onload = () => {
-                        const oldBg = document.querySelector('img#BG');
-                        if(oldBg) oldBg.remove();
-                        Object.assign(img.style, {
-                            position: 'fixed', inset: 0, width: '100vw', height: '100vh',
-                            objectFit: 'cover', zIndex: -2, opacity: '0.15'
-                        });
-                        document.body.prepend(img);
-                    };
-                }
-            } catch (e) { console.error("배경 로드 실패", e); }
-            setTimeout(updateBackground, 5000);
-        }
-        updateBackground();
     </script>
 </body>
 </html>
