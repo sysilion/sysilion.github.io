@@ -109,8 +109,8 @@ function normalizeCategories(raw) {
     return categories.length ? categories : [{ id: newId(), name: '기본' }];
 }
 
-function normalizeTasks(raw, categories) {
-    const used = new Set();
+// used 는 모든 탭이 함께 쓴다. 항목을 다른 탭으로 옮겨도 id 가 겹치지 않아야 한다.
+function normalizeTasks(raw, categories, used) {
     const known = new Set(categories.map(category => category.id));
     return raw.filter(isObject).map(task => ({
         id: uniqueId(task.id, used),
@@ -130,6 +130,7 @@ export function normalizeState(raw, now) {
     }
 
     const used = new Set();
+    const usedTasks = new Set();
     const lists = raw.lists.map(list => {
         const categories = normalizeCategories(list.categories);
         const hasCategory = categories.some(category => category.id === list.lastCategoryId);
@@ -138,7 +139,7 @@ export function normalizeState(raw, now) {
             name: cleanName(list.name, '이름 없음'),
             categories,
             lastCategoryId: hasCategory ? list.lastCategoryId : categories[0].id,
-            tasks: normalizeTasks(list.tasks, categories),
+            tasks: normalizeTasks(list.tasks, categories, usedTasks),
             overrides: pickSettings(list.overrides),
             lastResetAt: Number.isFinite(list.lastResetAt) ? list.lastResetAt : now.getTime()
         };
@@ -206,11 +207,12 @@ export function migrateLegacy(raw, now, extras = {}) {
         weekly: legacyWeekKeyToTime(raw.lastWeeklyReset)
     };
 
+    const usedTasks = new Set();
     const lists = LEGACY_TYPES.map(({ type, name, cycle }) => ({
         ...createList(name, now, { reset: { cycle } }),
         categories: categories.map(category => ({ ...category })),
         lastCategoryId: categories.some(({ id }) => id === extras.category) ? extras.category : categories[0].id,
-        tasks: normalizeTasks(tasks.filter(task => typeOf(task) === type), categories),
+        tasks: normalizeTasks(tasks.filter(task => typeOf(task) === type), categories, usedTasks),
         lastResetAt: lastReset[type] ?? now.getTime()
     })).filter((list, index) => list.tasks.length > 0 || (index === 0 && tasks.length === 0));
 

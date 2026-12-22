@@ -4,7 +4,7 @@ import {
     applyResets, collectAlarms, createDefaultState, createList, effectiveSettings, legacyDayKeyToTime,
     legacyWeekKeyToTime, migrateLegacy, moveTask, normalizeState, parseImport, rebaseResets, toExport
 } from '../data.js';
-import { KEYS, loadState } from '../store.js';
+import { KEYS, listBackups, loadState, writeBackup } from '../store.js';
 
 const now = new Date(2026, 11, 22, 12); // 화요일
 const dayKey = (...parts) => new Date(...parts).toLocaleDateString('ko-KR');
@@ -130,6 +130,24 @@ test('가져오기: id 가 없거나 겹치면 새로 만들어 서로 구별한
     const [list] = parseImport(JSON.stringify({ tasks }), createDefaultState(now), now).lists;
     assert.deepEqual(names(list), ['a', 'b', 'c', 'd', 'e']);
     assert.equal(new Set(list.tasks.map(task => task.id)).size, 5);
+});
+
+test('가져오기: 탭이 달라도 항목 id 는 겹치지 않는다', () => {
+    const tasks = ['daily', 'weekly', 'fixed'].map(type => ({ id: 1, name: type, type }));
+    const state = parseImport(JSON.stringify({ tasks }), createDefaultState(now), now);
+    const ids = lists => new Set(lists.flatMap(list => list.tasks.map(task => task.id))).size;
+    assert.equal(ids(state.lists), 3);
+    const duplicated = structuredClone(state);
+    duplicated.lists.forEach(list => { list.tasks[0].id = 'same'; });
+    assert.equal(ids(normalizeState(duplicated, now).lists), 3);
+});
+
+test('백업: 최근 3개를 남기고, 같은 내용은 다시 쌓지 않는다', () => {
+    const storage = fakeStorage();
+    for (const text of ['1', '2', '2', '3']) assert.equal(writeBackup(storage, 'k', text), true);
+    assert.deepEqual(listBackups(storage, 'k').map(({ text }) => text), ['3', '2', '1']);
+    writeBackup(storage, 'k', '4');
+    assert.deepEqual(listBackups(storage, 'k').map(({ text }) => text), ['4', '3', '2']);
 });
 
 test('가져오기: 초기화 키가 없는 백업을 새벽에 가져와도 체크가 풀리지 않는다', () => {

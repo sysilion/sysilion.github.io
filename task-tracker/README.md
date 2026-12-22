@@ -19,7 +19,7 @@
 | `store.js` | `localStorage` 읽기·쓰기와 백업 |
 | `app.js` | 화면과 이벤트 |
 | `alarm-worker.js` | 숨은 탭에서도 검사가 늦어지지 않게 10초마다 신호를 보냄 |
-| `sw.js` | 오프라인 열기. 온라인이면 새 파일, 3초 안에 응답이 없으면 캐시 |
+| `sw.js` | 오프라인 열기. 열 때마다 파일 전체를 확인해 한꺼번에 갱신하고, 3초 안에 못 받으면 받아 둔 묶음으로 엶 |
 | `test/` | `npm test` 로 실행 |
 
 새 파일을 페이지에서 쓰게 되면 `sw.js` 의 `SHELL` 에도 추가합니다.
@@ -27,9 +27,9 @@
 ## 저장 키
 - `task_tracker_v3` : 현재 데이터
 - `task_tracker_alarm_fired` : 알람 시각별 마지막 발동 시각
-- `task_tracker_backup_before_change` : 마지막 가져오기·되돌리기·전체 초기화 직전의 데이터
+- `task_tracker_backup_before_change` : 마지막 가져오기·되돌리기·전체 초기화 직전의 데이터 (최근 3개, 뒤에 `_2` `_3`)
 - `task_tracker_backup_legacy` : 예전 버전 데이터의 원본
-- `task_tracker_backup_broken` : 읽지 못한 저장본의 원본
+- `task_tracker_backup_broken` : 읽지 못한 저장본의 원본 (최근 3개)
 
 백업은 설정의 `데이터` 구역에서 내려받거나 되돌릴 수 있습니다.
 

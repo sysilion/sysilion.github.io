@@ -3,7 +3,7 @@ import {
     DEFAULT_TITLE, applyResets, collectAlarms, createDefaultState, createList, effectiveSettings,
     moveTask, newId, parseImport, rebaseResets, remainingCount, toExport
 } from './data.js';
-import { KEYS, loadState, read, write } from './store.js';
+import { KEYS, listBackups, loadState, read, write, writeBackup } from './store.js';
 
 const storage = (() => {
     try {
@@ -123,7 +123,10 @@ function save() {
 function syncFromStorage(now) {
     const current = read(storage, KEYS.state);
     if (current === null || current === savedText) return false;
+    const viewing = state.activeListId;
     load(now);
+    // 보고 있던 탭은 창마다 따로다. 입력 중에 다른 창 때문에 탭이 바뀌면 안 된다.
+    if (state.lists.some(({ id }) => id === viewing)) state.activeListId = viewing;
     return true;
 }
 
@@ -655,7 +658,7 @@ function renderSettings() {
         [KEYS.backupChange, '마지막 가져오기·초기화 전'],
         [KEYS.backupLegacy, '예전 버전 원본'],
         [KEYS.backupBroken, '손상된 원본']
-    ].map(([key, label]) => ({ key, label, text: read(storage, key) })).filter(({ text }) => text !== null);
+    ].flatMap(([key, label]) => listBackups(storage, key).map((backup, index) => ({ ...backup, label: index ? `${label} (${index + 1}번째 최근)` : label })));
     const data = section('data', '데이터', '모든 내용은 이 브라우저에만 저장됩니다.',
         h('div', { className: 'actions' },
             h('button', { type: 'button', className: 'button', onclick: () => download(toExport(state, new Date()), 'task-tracker.json') }, '내보내기'),
@@ -711,7 +714,7 @@ function download(text, filename) {
 /** 되돌릴 수 있도록 지금 상태를 먼저 남긴다. 남기지 못하면 덮어쓰지 않는다. */
 function replaceAll(next) {
     syncFromStorage(new Date());
-    if (!write(storage, KEYS.backupChange, JSON.stringify(state))) {
+    if (!writeBackup(storage, KEYS.backupChange, JSON.stringify(state))) {
         toast('현재 데이터를 백업하지 못해 중단했습니다');
         return false;
     }
@@ -799,7 +802,7 @@ function checkAlarms(now) {
         const left = alarm.lists.filter(({ remaining }) => remaining).map(({ name, remaining }) => `${name} ${remaining}개`);
         const text = left.length ? `남은 할 일: ${left.join(', ')}` : '남은 할 일이 없습니다';
         toast(`${alarm.time} 알람. ${text}`);
-        notify(`${state.title} ${alarm.time}`, text);
+        notify(`${state.title} ${alarm.time}`, text, `task-tracker-${alarm.time}`);
         playSound(alarm.sound);
     });
 }
@@ -808,9 +811,9 @@ function askNotificationPermission() {
     if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
 }
 
-async function notify(title, body) {
+async function notify(title, body, tag) {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
-    const options = { body, icon: 'icon-512.png', tag: 'task-tracker-alarm' };
+    const options = { body, icon: 'icon-512.png', tag, renotify: true };
     try {
         // 안드로이드 크롬은 new Notification() 을 허용하지 않아 서비스 워커를 먼저 쓴다
         const registration = await navigator.serviceWorker?.getRegistration();

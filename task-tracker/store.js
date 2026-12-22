@@ -33,6 +33,23 @@ export function read(storage, key) {
     }
 }
 
+const backupSlots = key => [key, `${key}_2`, `${key}_3`];
+
+/** 최근 3개까지 남긴다. 잘못 가져온 뒤 한 번 더 가져와도 처음 데이터를 되찾을 수 있다. */
+export function writeBackup(storage, key, text) {
+    const slots = backupSlots(key);
+    if (read(storage, key) === text) return true;
+    for (let i = slots.length - 1; i > 0; i -= 1) {
+        const older = read(storage, slots[i - 1]);
+        if (older !== null && !write(storage, slots[i], older)) return false;
+    }
+    return write(storage, key, text);
+}
+
+export function listBackups(storage, key) {
+    return backupSlots(key).map(slot => ({ key: slot, text: read(storage, slot) })).filter(({ text }) => text !== null);
+}
+
 /**
  * 저장된 상태를 읽는다. 예전 데이터만 있으면 백업한 뒤 새 형식으로 옮긴다.
  * notice: null | 'migrated' | 'legacy-failed' | 'broken' | 'write-failed'
@@ -44,7 +61,7 @@ export function loadState(storage, now) {
         try {
             return { state: normalizeState(JSON.parse(saved), now), notice: null, canSave: true };
         } catch {
-            const backedUp = write(storage, KEYS.backupBroken, saved);
+            const backedUp = writeBackup(storage, KEYS.backupBroken, saved);
             return { state: createDefaultState(now), notice: 'broken', canSave: backedUp };
         }
     }
