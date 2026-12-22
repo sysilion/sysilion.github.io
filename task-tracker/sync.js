@@ -9,6 +9,7 @@
  *   read(version)         { unchanged: true } 또는 { text, version }. 없어졌으면 SyncError('gone')
  *   write(text, version)  { version }. version 이 null 이면 새로 만든다. 그 사이 바뀌었으면 SyncError('conflict')
  *   remove()
+ * backends[이름].signOut() 이 있으면 연결을 끊을 때 부른다
  */
 import { KEYS, erase, read, write } from './store.js';
 import {
@@ -48,7 +49,7 @@ export function hashText(text) {
     return `${text.length}-${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}`;
 }
 
-function newDeviceId() {
+function newId() {
     const digits = '0123456789abcdefghijklmnopqrstuvwxyz';
     return Array.from(crypto.getRandomValues(new Uint8Array(6)), byte => digits[byte % 36]).join('');
 }
@@ -63,7 +64,7 @@ function newDeviceId() {
  */
 export function createSync({ storage, host, backends, clock = Date.now, isOnline = () => true, lock = task => task(), setTimer = setTimeout, clearTimer = clearTimeout }) {
     let meta = readMeta();
-    let backend = null;
+    let backend = null;     // { key, target }
     let pending = null;     // 첫 연결에서 사용자의 선택을 기다리는 중
     let running = null;
     let rerun = null;
@@ -116,24 +117,32 @@ export function createSync({ storage, host, backends, clock = Date.now, isOnline
 
     // --- 한 번 맞추기 ---------------------------------------------------------------
 
-    async function openBackend() {
-        backend ??= await backends[meta.method]({ ref: meta.ref, token: read(storage, KEYS.syncToken) });
-        return backend;
+    // 다시 연결하거나 토큰을 바꾸면 달라진다
+    const keyOf = value => (value ? `${value.device}-${value.login}` : null);
+
+    /** 기다리는 사이 이 창이나 다른 창에서 연결을 끊거나 바꿨으면 멈춘다 */
+    function refreshMeta(key) {
+        meta = readMeta();
+        if (keyOf(meta) !== key) throw new SyncError('stopped');
     }
 
-    /** 기다리는 사이 다른 창에서 연결을 끊거나 바꿨으면 멈춘다 */
-    function refreshMeta(device) {
-        meta = readMeta();
-        if (meta?.device !== device) throw new SyncError('stopped');
+    async function openBackend() {
+        const key = keyOf(meta);
+        if (backend?.key !== key) {
+            const target = await backends[meta.method]({ ref: meta.ref, token: read(storage, KEYS.syncToken) });
+            refreshMeta(key);
+            backend = { key, target };
+        }
+        return backend.target;
     }
 
     async function cycle(reason) {
         meta = readMeta();
         if (!meta || !shouldRun(reason)) return;
         const { device } = meta;
+        const key = keyOf(meta);
         if (!isOnline()) throw new SyncError('offline');
         const target = await openBackend();
-        refreshMeta(device);
         let mustRead = reason !== 'change' || !target.conditional || !meta.version;
 
         for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -141,7 +150,7 @@ export function createSync({ storage, host, backends, clock = Date.now, isOnline
             let { version, hash } = meta;
             if (mustRead) {
                 const found = await target.read(meta.version);
-                refreshMeta(device);
+                refreshMeta(key);
                 if (!found.unchanged) {
                     remote = parseDoc(found.text);
                     version = found.version;
@@ -152,29 +161,30 @@ export function createSync({ storage, host, backends, clock = Date.now, isOnline
 
             const time = now();
             let doc = currentDoc(host.getState(), time);
+            // 누군가 저장본을 지우고 새로 만들었다. 삭제 기록이 이어지지 않아 무엇을 남길지 사용자가 골라야 한다.
+            if (remote && remote.id !== doc.id) throw new SyncError('replaced');
             if (remote) doc = mergeDocs(rescueUnsent(doc, remote, meta.uploaded, time, device), remote);
             const state = toState(doc, host.getState(), time);
             // 지워진 탭에 남은 항목처럼 갈 곳을 다시 정한 것도 함께 적는다
             doc = recordState(doc, state, time, device);
-            let text = serialize(doc);
-            if (hashText(text) !== hash) {
-                doc = pruneDoc(doc, time);
-                text = serialize(doc);
-            }
             applyDoc(doc, state);
             saveMeta({ ...meta, version, hash });
 
-            if (hashText(text) !== hash) {
+            if (hashText(serialize(doc)) !== hash) {
+                // 정리한 문서는 다 쓴 뒤에만 이 기기에도 둔다. 먼저 두면 충돌했을 때 남의 새 항목을 '정리된 삭제'로 오해한다.
+                doc = pruneDoc(doc, time);
+                const text = serialize(doc);
                 if (byteLength(text) > MAX_BYTES) throw new SyncError('too-big');
                 try {
                     ({ version } = await target.write(text, version));
                 } catch (error) {
                     if (error.code !== 'conflict') throw error;
-                    refreshMeta(device);
+                    refreshMeta(key);
                     mustRead = true;
                     continue;
                 }
-                refreshMeta(device);
+                refreshMeta(key);
+                writeDoc(mergeDocs(currentDoc(host.getState(), now()), doc));
                 hash = hashText(text);
             }
             saveMeta({ ...meta, version, hash, uploaded: lastStamp(doc), lastSync: clock(), error: null, retryAt: 0, failures: 0 });
@@ -195,8 +205,10 @@ export function createSync({ storage, host, backends, clock = Date.now, isOnline
         return true;
     }
 
-    function fail(error) {
-        if (error.code === 'stopped' || !meta) return;
+    function fail(error, key) {
+        meta = readMeta() ?? meta;
+        // 끊거나 바꾸기 전에 보낸 요청의 실패를 새 연결에 적지 않는다
+        if (error.code === 'stopped' || !meta || keyOf(meta) !== key) return;
         const code = error instanceof SyncError || error instanceof DocError ? error.code : 'server';
         const failures = (meta.failures ?? 0) + 1;
         const wait = Math.min(RETRY_MAX, 30 * SECOND * 2 ** Math.min(failures - 1, 10));
@@ -220,17 +232,18 @@ export function createSync({ storage, host, backends, clock = Date.now, isOnline
         timer = null;
         changedAt = 0;
         running = (async () => {
+            const key = keyOf(readMeta());
             try {
                 await lock(() => cycle(reason));
             } catch (error) {
-                fail(error);
+                fail(error, key);
             }
             running = null;
             dirty = isDirty();
             const next = rerun;
             rerun = null;
             if (next && meta) await run(next);
-            else if (dirty && !meta.error) schedule();
+            else if (dirty && !meta?.error) schedule();
             host.onStatus();
         })();
         host.onStatus();
@@ -253,7 +266,8 @@ export function createSync({ storage, host, backends, clock = Date.now, isOnline
 
     /**
      * 저장된 것을 찾는다. 바로 이어지면 null, 고를 것이 있으면
-     * { broken, local, stored, merged } 를 돌려주고 choose() 를 기다린다. 개수는 { lists, tasks }.
+     * { kind, account, local, stored, merged } 를 돌려주고 choose() 를 기다린다. 개수는 { lists, tasks }.
+     * kind: 'both' 양쪽에 있음, 'broken' 저장본이 손상됨, 'other' 전과 다른 계정이고 저장본이 비어 있음
      */
     async function connect(method, token = null) {
         pending = null;
@@ -261,30 +275,33 @@ export function createSync({ storage, host, backends, clock = Date.now, isOnline
         const target = await backends[method]({ ref: null, token });
         const found = await target.find();
         pending = { method, token, target, found, doc: null };
-        if (!found) return choose('local');
+        const local = host.getState();
+        const previous = readMeta();
+        // 다시 로그인하면서 다른 계정을 골랐으면, 그 계정에 데이터를 올려도 되는지 확인한다
+        const isOther = previous?.method === method && previous.error !== 'gone' && previous.ref.id !== target.ref?.id && !isUntouched(local);
+        const other = { kind: 'other', account: target.ref?.email ?? '', local: countState(local) };
+        if (!found) return isOther ? other : choose('local');
         try {
             pending.doc = parseDoc(found.text);
         } catch (error) {
             if (error.code !== 'broken') throw error;
-            return { broken: true, local: countState(host.getState()) };
+            return { kind: 'broken', local: countState(local) };
         }
 
-        const previous = readMeta();
-        if (previous?.method === method && previous.ref.id === target.ref.id && readDoc()) {
+        if (previous?.method === method && previous.ref.id === target.ref.id && readDoc()?.id === pending.doc.id) {
             // 토큰을 바꿨거나 다시 로그인한 것뿐이면 하던 대로 이어서 합친다
             pending = null;
             storeToken(token);
-            backend = target;
-            saveMeta({ ...previous, ref: target.ref, version: null, error: null, retryAt: 0, failures: 0 });
+            saveMeta({ ...previous, login: newId(), ref: target.ref, version: null, error: null, retryAt: 0, failures: 0 });
+            backend = { key: keyOf(meta), target };
             await run('manual');
             return null;
         }
 
-        const local = host.getState();
         const stored = toState(pending.doc, local, now());
         if (isUntouched(local) || isSameContent(local, stored)) return choose('stored');
-        if (isUntouched(stored)) return choose('local');
-        return { broken: false, local: countState(local), stored: countState(stored), merged: countState(combineStates(local, stored)) };
+        if (isUntouched(stored)) return isOther ? other : choose('local');
+        return { kind: 'both', local: countState(local), stored: countState(stored), merged: countState(combineStates(local, stored)) };
     }
 
     function storeToken(token) {
@@ -296,9 +313,9 @@ export function createSync({ storage, host, backends, clock = Date.now, isOnline
     async function choose(option) {
         const { method, token, target, found, doc: storedDoc } = pending;
         const time = now();
-        const device = newDeviceId();
+        const device = newId();
         const local = host.getState();
-        const base = storedDoc ?? emptyDoc();
+        const base = storedDoc ?? emptyDoc(newId());
         const stored = storedDoc && toState(storedDoc, local, time);
         const texts = [stored && option === 'local' && !isUntouched(stored) ? JSON.stringify(stored) : null, JSON.stringify(local)];
         if (!isUntouched(local) && !host.backup(texts.filter(Boolean))) throw new SyncError('backup');
@@ -318,8 +335,8 @@ export function createSync({ storage, host, backends, clock = Date.now, isOnline
         const state = storedDoc ? toState(doc, local, time) : host.getState();
         storeToken(token);
         applyDoc(doc, state);
-        saveMeta({ method, device, ref: target.ref, version, hash, uploaded: storedDoc ? lastStamp(storedDoc) : lastStamp(doc), lastSync: storedDoc ? 0 : clock(), checkedAt: clock() });
-        backend = target;
+        saveMeta({ method, device, login: newId(), ref: target.ref, version, hash, uploaded: storedDoc ? lastStamp(storedDoc) : lastStamp(doc), lastSync: storedDoc ? 0 : clock(), checkedAt: clock() });
+        backend = { key: keyOf(meta), target };
         pending = null;
         dirty = isDirty();
         if (storedDoc) await run('manual');
@@ -328,22 +345,22 @@ export function createSync({ storage, host, backends, clock = Date.now, isOnline
     }
 
     async function disconnect() {
-        const target = backend;
+        const method = meta?.method;
         clearTimer(timer);
         timer = null;
         [KEYS.sync, KEYS.syncDoc, KEYS.syncToken].forEach(key => erase(storage, key));
         [meta, backend, pending, dirty] = [null, null, null, false];
         host.onStatus();
-        await target?.signOut?.();
+        await backends[method]?.signOut?.();
     }
 
     return {
         connect,
         choose,
         cancel() {
-            const target = pending?.target;
+            const method = pending?.method;
             pending = null;
-            if (!meta) target?.signOut?.();
+            if (!meta) backends[method]?.signOut?.();
         },
         disconnect,
         /** 저장된 데이터를 지우고 연결을 끊는다. 지우지 못했으면 연결을 그대로 둔다. */
@@ -360,7 +377,7 @@ export function createSync({ storage, host, backends, clock = Date.now, isOnline
             try {
                 currentDoc(state, now());
             } catch (error) {
-                fail(error);
+                fail(error, keyOf(meta));
             }
             const wasDirty = dirty;
             dirty = isDirty();
@@ -377,9 +394,7 @@ export function createSync({ storage, host, backends, clock = Date.now, isOnline
         },
         /** 다른 창이 연결 정보를 바꿨다 */
         reload() {
-            const before = meta;
             meta = readMeta();
-            if (before?.device !== meta?.device) backend = null;
             dirty = isDirty();
             host.onStatus();
         },

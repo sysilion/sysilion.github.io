@@ -24,6 +24,7 @@ const ERRORS = {
     denied: ['동기화 서버가 요청을 거부했습니다. 서버 설정이 아직 끝나지 않았을 수 있습니다. 데이터는 이 기기에 그대로 있습니다. 나중에 다시 시도해 주세요.'],
     gone: ['저장된 데이터가 없습니다. 다른 기기에서 지웠을 수 있습니다. 이 기기 데이터를 다시 올리려면 다시 연결해 주세요.', 'reconnect'],
     broken: ['저장된 데이터가 손상되어 읽지 않았습니다. 이 기기 데이터는 그대로입니다. 다시 연결하면 이 기기 데이터로 바꿀 수 있습니다.', 'reconnect'],
+    replaced: ['저장된 데이터가 새로 만들어졌습니다. 이 기기 데이터는 그대로입니다. 다시 연결해 무엇을 남길지 골라 주세요.', 'reconnect'],
     lost: ['이 브라우저의 동기화 기록이 없어졌습니다. 다시 연결해 주세요.', 'reconnect'],
     newer: ['다른 기기에서 더 새로운 버전을 쓰고 있습니다. 새로고침해서 이 기기도 업데이트해 주세요.', 'reload'],
     'too-big': ['데이터가 동기화 한도(512KB)를 넘었습니다. 이 기기에는 계속 저장됩니다. 쓰지 않는 항목을 지우면 다시 올립니다.'],
@@ -54,7 +55,9 @@ export function createSyncPanel({ storage, host, ui: { h, row, select, section, 
         storage,
         host: { ...host, onStatus: () => { update(); host.onStatus(); } },
         backends: {
-            google: options => google.open(options),
+            google: Object.assign(options => google.open(options), {
+                signOut: () => google.signOut().catch(() => toast('Google 로그아웃을 마치지 못했습니다. 인터넷에 연결된 뒤 다시 연결했다가 끊어 주세요.'))
+            }),
             gist: async ({ ref, token }) => createGist({ fetch: network, token: token ?? '', ref })
         },
         isOnline: () => navigator.onLine,
@@ -116,7 +119,7 @@ export function createSyncPanel({ storage, host, ui: { h, row, select, section, 
         google.load().then(() => { popupReady = true; }, error => { problem = error.code; }).then(update);
     }
 
-    function askChoice({ broken, local, stored, merged }) {
+    function askChoice({ kind, account, local, stored, merged }) {
         const dialog = document.getElementById('sync-dialog');
         let chosen = false;
         const option = (id, title, text) => h('button', {
@@ -127,20 +130,27 @@ export function createSyncPanel({ storage, host, ui: { h, row, select, section, 
                 attempt(() => sync.choose(id));
             }
         }, h('strong', {}, title), h('span', {}, text));
-        const options = broken
-            ? [option('local', '이 기기 데이터로 바꾸기', `손상된 데이터를 버리고 ${count(local)}를 올립니다.`)]
-            : [
+        const options = {
+            broken: () => [option('local', '이 기기 데이터로 바꾸기', `손상된 데이터를 버리고 ${count(local)}를 올립니다.`)],
+            other: () => [option('local', '이 계정에 올리기', `이 기기의 ${count(local)}를 ${account || '이 계정'}에 올립니다. 전에 쓰던 계정과는 더 동기화하지 않습니다.`)],
+            both: () => [
                 option('merge', '합치기', `${count(merged)}가 됩니다. 양쪽에 있는 같은 항목은 이 기기 것을 씁니다.`),
                 option('local', '이 기기 기준', `${count(local)}만 남습니다. 저장된 ${count(stored)}는 연결된 다른 기기에서도 사라집니다.`),
                 option('stored', '저장된 것 기준', `${count(stored)}만 남습니다. 이 기기의 ${count(local)}는 자동 백업에만 남습니다.`)
-            ];
+            ]
+        }[kind]();
+        const [title, text] = {
+            broken: ['저장된 데이터를 읽을 수 없습니다', '이 앱에서 만든 형식이 아니거나 손상되었습니다.'],
+            other: ['전에 쓰던 계정과 다릅니다', '전에 쓰던 계정으로 이어 가려면 취소하고 다시 로그인해 주세요.'],
+            both: ['무엇을 남길까요?', '이 기기와 저장된 곳에 모두 데이터가 있습니다. 바꾸기 전에 지금 데이터를 자동 백업에 남깁니다.']
+        }[kind];
         dialog.onclose = () => {
             if (!chosen) sync.cancel();
             update();
         };
         openDialog(dialog, h('div', {},
-            h('h2', { id: 'sync-dialog-title' }, broken ? '저장된 데이터를 읽을 수 없습니다' : '무엇을 남길까요?'),
-            h('p', { className: 'hint' }, broken ? '이 앱에서 만든 형식이 아니거나 손상되었습니다.' : '이 기기와 저장된 곳에 모두 데이터가 있습니다. 바꾸기 전에 지금 데이터를 자동 백업에 남깁니다.'),
+            h('h2', { id: 'sync-dialog-title' }, title),
+            h('p', { className: 'hint' }, text),
             h('div', { className: 'choices' }, ...options),
             h('div', { className: 'actions' }, h('button', { type: 'button', className: 'button push', onclick: () => dialog.close() }, '취소'))), options[0]);
     }
@@ -228,7 +238,7 @@ export function createSyncPanel({ storage, host, ui: { h, row, select, section, 
         nodes.push(h('div', { className: 'actions' },
             fix === 'reconnect' ? button('다시 연결', 'sync-reconnect', reconnect, { className: 'button primary' }) : null,
             fix === 'reload' ? button('새로고침', 'sync-reload', () => location.reload(), { className: 'button primary' }) : null,
-            button('지금 동기화', 'sync-now', () => sync.run('manual'), { disabled: busy || sync.status().syncing }),
+            button('지금 동기화', 'sync-now', () => sync.run('manual')),
             button('연결 끊기', 'sync-disconnect', disconnect),
             button(method === 'gist' ? 'Gist 삭제' : '서버 데이터 삭제', 'sync-delete', deleteStored, { className: 'button danger' })));
         return nodes;
@@ -239,11 +249,11 @@ export function createSyncPanel({ storage, host, ui: { h, row, select, section, 
         if (busy) return '연결하는 중입니다.';
         if (!status.method) return setup ? '' : '이 기기에만 저장합니다.';
         const last = status.lastSync ? `마지막 동기화: ${formatTime(status.lastSync)}` : '아직 동기화하지 않았습니다';
+        if (status.syncing) return `동기화하는 중입니다. ${last}`;
         if (status.error) {
             const until = status.error === 'limit' && status.retryAt > Date.now() ? ` ${formatTime(status.retryAt)} 뒤에 다시 시도합니다.` : '';
             return `${messageOf(status.error)}${until} ${last}`;
         }
-        if (status.syncing) return `동기화하는 중입니다. ${last}`;
         return status.dirty ? `곧 올립니다. ${last}` : last;
     }
 
@@ -254,7 +264,7 @@ export function createSyncPanel({ storage, host, ui: { h, row, select, section, 
         const text = statusText(status);
         if (statusLine.textContent !== text) statusLine.textContent = text;
         statusLine.classList.toggle('alert', Boolean(problem || status.error));
-        const key = JSON.stringify([status.method, status.ref, ERRORS[status.error]?.[1], status.syncing, setup, busy, popupReady]);
+        const key = JSON.stringify([status.method, status.ref, ERRORS[status.error]?.[1], setup, busy, popupReady]);
         if (key === drawn && body.isConnected) return;
         drawn = key;
 

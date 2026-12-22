@@ -98,6 +98,7 @@ export function mergeDocs(a, b) {
     return {
         app: APP,
         format: FORMAT,
+        id: later(a.id, b.id),
         gc,
         settings: mergeCells(a.settings, b.settings),
         lists: sweepItems(mergeItems(a.lists, b.lists, a.gc, b.gc), gc),
@@ -112,7 +113,8 @@ function sweepItems(items, limit) {
         .map(([id, item]) => [id, item.cats ? { ...item, cats: sweepItems(item.cats, limit) } : item]));
 }
 
-export const emptyDoc = () => ({ app: APP, format: FORMAT, gc: '', settings: {}, lists: {}, tasks: {} });
+/** id 는 저장본을 새로 만들 때마다 다르다. id 가 다른 문서끼리는 삭제 기록이 이어지지 않으므로 mergeDocs 로 합치면 안 된다. */
+export const emptyDoc = (id = '000000') => ({ app: APP, format: FORMAT, id, gc: '', settings: {}, lists: {}, tasks: {} });
 
 // --- 체크와 초기화 -----------------------------------------------------------------
 
@@ -223,7 +225,7 @@ export function recordState(doc, state, now, device) {
         if (!old) set(item, 'since', [0, 0]);
         else if (!same(resetOf(doc, old), resetOf(next, item))) {
             set(item, 'since', [list.lastResetAt, checkedFrom(resetOf(doc, old), old.since[0], list.lastResetAt)]);
-        } else if (item.since[0][0] > time + DAY_MS) set(item, 'since', [time, item.since[0][1]]);
+        }
 
         for (const category of list.categories) set(open(item.cats, category.id), 'name', category.name);
         order(item.cats, list.categories.map(({ id }) => id));
@@ -238,8 +240,6 @@ export function recordState(doc, state, now, device) {
             const checkedAt = record.done?.[0] ?? 0;
             if (isDone(checkedAt, from) !== task.done) set(record, 'done', task.done ? time : 0);
             else if (!record.done) set(record, 'done', 0);
-            // 시계가 크게 앞선 기기의 체크는 그때까지 풀리지 않으므로 지금으로 당긴다
-            else if (checkedAt > time + DAY_MS) set(record, 'done', time);
         }
         order(next.tasks, list.tasks.map(({ id }) => id));
     }
@@ -362,8 +362,9 @@ export function parseDoc(text) {
     }
     if (!isObject(raw) || raw.app !== APP || !Number.isInteger(raw.format)) throw new DocError('broken');
     if (raw.format > FORMAT) throw new DocError('newer');
+    if (!isText(raw.id) || !/^[0-9a-z]{6}$/.test(raw.id)) throw new DocError('broken');
     const doc = {
-        ...emptyDoc(),
+        ...emptyDoc(raw.id),
         gc: STAMP.test(raw.gc) ? raw.gc : '',
         settings: parseSettings(raw.settings, false),
         lists: parseItems(raw.lists, { name: '이름 없음', pos: 0, since: [0, 0], set: null, cats: { name: '이름 없음', pos: 0 } }),

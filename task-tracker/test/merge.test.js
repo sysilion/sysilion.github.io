@@ -169,13 +169,10 @@ test('초기화: 체크를 매일 초기화하던 탭의 시각을 바꿔도 지
     assert.deepEqual(checks(at(23, 11)), [false, false, false], '다음 경계에 풀린다');
 });
 
-test('초기화: 시계가 크게 앞선 기기의 체크도 다음 초기화에 풀린다', () => {
-    const base = recordState(emptyDoc(), sample(), now, A);
-    const wrong = edit(base, B, new Date(2027, 11, 22), change('a', { done: true }));
-    const state = stateOf(mergeDocs(base, wrong));
-    const fixed = recordState(mergeDocs(base, wrong), state, now, A);
-    assert.equal(findTask(stateOf(fixed), 'a').done, true);
-    assert.equal(findTask(stateOf(fixed, at(23, 6)), 'a').done, false);
+test('초기화: 시계가 며칠 느린 기기가 다른 기기의 체크를 건드리지 않는다', () => {
+    const doc = edit(recordState(emptyDoc(), sample(), now, A), A, now, change('a', { done: true }));
+    const slow = at(20, 12);
+    assert.equal(recordState(doc, stateOf(doc, slow), slow, B), doc);
 });
 
 test('시계: 느린 기기에서 고쳐도 그 기기가 본 값보다 나중이 된다', () => {

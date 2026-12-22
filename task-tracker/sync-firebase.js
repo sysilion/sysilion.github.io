@@ -8,6 +8,14 @@ import { SyncError } from './sync.js';
 // 버전을 고정한 주소라 내용이 바뀌지 않고 브라우저가 1년 동안 보관한다
 const SDK = 'https://www.gstatic.com/firebasejs/13.5.1';
 
+// 응답이 끝내 오지 않으면 동기화가 멈춘 채 다른 창까지 막으므로 포기하고 나중에 다시 한다
+const TIMEOUT_MS = 20000;
+function within(promise, timeout = TIMEOUT_MS) {
+    let timer;
+    const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new SyncError('offline')), timeout); });
+    return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
+
 // --- 저장 -----------------------------------------------------------------------
 
 export function createFirestore({ fetch, config, user, origin = 'https://firestore.googleapis.com' }) {
@@ -17,7 +25,7 @@ export function createFirestore({ fetch, config, user, origin = 'https://firesto
     async function request(method, suffix, body) {
         let token;
         try {
-            token = await user.getIdToken();
+            token = await within(user.getIdToken());
         } catch (error) {
             throw toAuthError(error);
         }
@@ -28,7 +36,7 @@ export function createFirestore({ fetch, config, user, origin = 'https://firesto
                 method,
                 body: text,
                 cache: 'no-store',
-                signal: AbortSignal.timeout(20000),
+                signal: AbortSignal.timeout(TIMEOUT_MS),
                 // 창을 닫는 중에도 끝까지 보낸다. 브라우저가 64KB 까지만 허용한다.
                 keepalive: Boolean(text) && new TextEncoder().encode(text).length < 60000,
                 headers: { Authorization: `Bearer ${token}`, ...(text ? { 'Content-Type': 'application/json' } : {}) }
@@ -100,21 +108,21 @@ const AUTH_ERRORS = {
     'auth/operation-not-allowed': 'denied',
     'auth/configuration-not-found': 'denied'
 };
-const toAuthError = error => new SyncError(AUTH_ERRORS[error?.code] ?? 'server');
+const toAuthError = error => (error instanceof SyncError ? error : new SyncError(AUTH_ERRORS[error?.code] ?? 'server'));
 
 /** loadModule 은 테스트에서 바꿔 끼운다 */
-export function createGoogle({ config, emulator, fetch, loadModule = url => import(url) }) {
+export function createGoogle({ config, emulator, fetch, loadModule = url => import(url), timeout }) {
     let loading = null;
 
     /** SDK 를 불러오고 저장된 로그인을 되살린다. 팝업은 누른 직후에만 열리므로 로그인 버튼을 누르기 전에 끝내 둔다. */
     function load() {
-        loading ??= (async () => {
+        loading ??= within((async () => {
             const [{ initializeApp }, sdk] = await Promise.all([loadModule(`${SDK}/firebase-app.js`), loadModule(`${SDK}/firebase-auth.js`)]);
             const auth = sdk.getAuth(initializeApp(config, 'task-tracker'));
             if (emulator) sdk.connectAuthEmulator(auth, emulator.auth, { disableWarnings: true });
             await auth.authStateReady();
             return { sdk, auth };
-        })().catch(() => {
+        })(), timeout).catch(() => {
             loading = null;
             throw new SyncError('offline');
         });
@@ -132,12 +140,17 @@ export function createGoogle({ config, emulator, fetch, loadModule = url => impo
         },
 
         async open({ ref }) {
-            const { sdk, auth } = await load();
+            const { auth } = await load();
             const user = auth.currentUser;
             if (!user) throw new SyncError('signed-out');
             if (ref && ref.id !== user.uid) throw new SyncError('signed-out');
-            const store = createFirestore({ fetch, config, user, origin: emulator?.firestore });
-            return Object.assign(store, { signOut: () => sdk.signOut(auth).catch(() => {}) });
+            return createFirestore({ fetch, config, user, origin: emulator?.firestore });
+        },
+
+        /** 로그인 정보는 브라우저에 남으므로, 오류 때문에 열지 못한 상태에서 연결을 끊어도 SDK 로 지운다 */
+        async signOut() {
+            const { sdk, auth } = await load();
+            await sdk.signOut(auth);
         }
     };
 }

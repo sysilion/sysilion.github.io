@@ -54,7 +54,7 @@ export function fakeServer({ conditional = true } = {}) {
 }
 
 /** app.js 의 상태 관리만 흉내 낸 기기. time 은 모든 기기가 함께 쓰는 실제 시각이고 skew 는 이 기기 시계의 오차다. */
-export function createDevice(server, world, { skew = 0, method = 'google', storage = fakeStorage() } = {}) {
+export function createDevice(server, world, { skew = 0, method = 'google', storage = fakeStorage(), backends = {} } = {}) {
     const clock = () => world.time + skew;
     const now = () => new Date(clock());
     const device = { storage, online: true, applied: 0, state: null, clock, now };
@@ -68,7 +68,7 @@ export function createDevice(server, world, { skew = 0, method = 'google', stora
         isOnline: () => device.online,
         setTimer: () => 1,
         clearTimer: () => {},
-        backends: { [method]: server.backend },
+        backends: { [method]: server.backend, ...backends },
         host: {
             getState: () => device.state,
             apply(state) {

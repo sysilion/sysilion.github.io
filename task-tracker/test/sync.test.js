@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import { createList, moveTask, normalizeState, removeTask, restoreTask, toExport } from '../data.js';
 import { KEYS, listBackups } from '../store.js';
 import { MAX_BYTES, emptyDoc, parseDoc, recordState, serialize } from '../merge.js';
-import { TIMING, createSync } from '../sync.js';
+import { SyncError, TIMING, createSync } from '../sync.js';
+import { createGoogle } from '../sync-firebase.js';
 import { FILE_NAME, createGist } from '../sync-gist.js';
 import { fakeGitHub } from './fake-github.js';
 import { addTask, allTasks, createDevice, deleteTask, fakeServer, fakeStorage, findTask, randomFrom, setTask, shared } from './helpers.js';
@@ -239,7 +240,7 @@ async function meet() {
 
 test('첫 연결: 양쪽에 데이터가 있으면 개수를 보여 주고 고를 때까지 아무것도 바꾸지 않는다', async () => {
     const { server, desk, choice, before } = await meet();
-    assert.deepEqual(choice, { broken: false, local: { lists: 2, tasks: 1 }, stored: { lists: 2, tasks: 2 }, merged: { lists: 2, tasks: 3 } });
+    assert.deepEqual(choice, { kind: 'both', local: { lists: 2, tasks: 1 }, stored: { lists: 2, tasks: 2 }, merged: { lists: 2, tasks: 3 } });
     assert.equal(server.writes, 1);
     assert.equal(JSON.stringify(desk.state), before);
     desk.sync.cancel();
@@ -284,7 +285,7 @@ test('첫 연결: 손상된 저장본은 건드리지 않고, 고른 뒤에만 �
     server.version = 7;
     const device = createDevice(server, { time: at(22, 12) });
     addTask(device, 'a');
-    assert.deepEqual(await device.connect(), { broken: true, local: { lists: 2, tasks: 1 } });
+    assert.deepEqual(await device.connect(), { kind: 'broken', local: { lists: 2, tasks: 1 } });
     assert.equal(server.text, '{"broken');
     await device.sync.choose('local');
     assert.equal(device.sync.status().error, null);
@@ -386,6 +387,129 @@ test('화면 데이터가 깨지면 동기화 기록에서 되살리고, 삭제�
     const { phone } = await pair();
     const recovered = phone.sync.recover(phone.state, phone.now());
     assert.deepEqual(shared(recovered), shared(phone.state));
+});
+
+test('저장본을 지우고 새로 만들면, 꺼져 있던 기기는 합치지 않고 고르게 한다', async () => {
+    const { phone, desk } = await pair();
+    desk.online = false;
+    setTask(desk, 'b', { name: '오프라인 수정' });
+    deleteTask(phone, 'a');
+    await phone.pull();
+    await phone.sync.deleteStored();
+    await phone.connect();
+    desk.online = true;
+    await desk.sync.run('online');
+    assert.equal(desk.sync.status().error, 'replaced');
+    assert.deepEqual(names(desk), ['a', '오프라인 수정', 'c']);
+    assert.deepEqual(names(phone), ['b', 'c']);
+    assert.equal((await desk.connect()).kind, 'both');
+    await desk.sync.choose('stored');
+    await settle([phone, desk]);
+    assert.deepEqual(names(desk), ['b', 'c']);
+});
+
+test('삭제 표시를 정리하다 충돌해도 다른 기기가 방금 올린 항목은 남는다', async () => {
+    const { phone, desk } = await pair({ desk: { skew: 200 * 24 * HOUR } });
+    deleteTask(phone, 'a');
+    await settle([phone, desk]);
+    addTask(phone, 'new');
+    await phone.sync.run('change');
+    setTask(desk, 'b', { name: '고침' });
+    await desk.sync.run('change');
+    await settle([phone, desk]);
+    assert.deepEqual(names(phone), ['고침', 'c', 'new']);
+});
+
+// --- 연결을 바꾸는 중의 경합 ---
+
+/** 풀어 줄 때까지 기다리는 문 */
+function gate() {
+    let open;
+    const wait = new Promise(resolve => { open = resolve; });
+    return { wait, open };
+}
+
+test('서비스를 여는 중에 끊고 다른 방식으로 연결하면 이전 서비스에는 더 쓰지 않는다', async () => {
+    const world = { time: at(22, 12) };
+    const [google, gist] = [fakeServer(), fakeServer({ conditional: false })];
+    const { wait, open } = gate();
+    let signOuts = 0;
+    const storage = fakeStorage();
+    const first = createDevice(google, world, { storage });
+    addTask(first, 'a');
+    await first.connect();
+    const slow = Object.assign(async options => { await wait; return google.backend(options); }, { signOut: async () => { signOuts += 1; } });
+    const device = createDevice(google, world, { storage, backends: { google: slow, gist: gist.backend } });
+    const opening = device.sync.start();
+    await device.sync.disconnect();
+    assert.equal(signOuts, 1, '열기 전에 끊어도 로그아웃한다');
+    await device.sync.connect('gist', 'token');
+    open();
+    await opening;
+    const { text } = google;
+    addTask(device, 'b');
+    await device.sync.run('change');
+    assert.equal(google.text, text);
+    assert.match(gist.text, /"b"/);
+    assert.equal(device.sync.status().error, null);
+});
+
+test('끊기 전에 보낸 요청의 늦은 실패는 새 연결에 적히지 않는다', async () => {
+    const world = { time: at(22, 12) };
+    const [google, gist] = [fakeServer(), fakeServer({ conditional: false })];
+    const { wait, open } = gate();
+    const device = createDevice(gist, world, {
+        method: 'gist',
+        backends: {
+            google: google.backend,
+            gist: async options => ({ ...await gist.backend(options), read: async () => { await wait; throw new SyncError('auth'); } })
+        }
+    });
+    addTask(device, 'a');
+    await device.connect();
+    const reading = device.sync.run('manual');
+    await device.sync.disconnect();
+    await device.sync.connect('google');
+    open();
+    await reading;
+    assert.equal(device.sync.status().error, null);
+});
+
+test('여러 창: 한 창에서 토큰을 바꾸면 다른 창도 새 토큰을 쓴다', async () => {
+    const world = { time: at(22, 12) };
+    const server = fakeServer({ conditional: false });
+    let valid = 'token';
+    const gist = async ({ ref, token }) => {
+        const target = await server.backend({ ref, token });
+        const check = action => async (...args) => { if (token !== valid) throw new SyncError('auth'); return action.apply(target, args); };
+        return { ...target, find: check(target.find), read: check(target.read), write: check(target.write) };
+    };
+    const storage = fakeStorage();
+    const one = createDevice(server, world, { storage, method: 'gist', backends: { gist } });
+    await one.connect();
+    const two = createDevice(server, world, { storage, method: 'gist', backends: { gist } });
+    await two.sync.run('manual');
+    valid = 'new';
+    await two.sync.run('manual');
+    assert.equal(two.sync.status().error, 'auth');
+    await one.sync.connect('gist', 'new');
+    two.sync.reload();
+    world.time += HOUR;
+    await two.sync.run('interval');
+    assert.equal(two.sync.status().error, null);
+});
+
+test('다시 로그인하면서 다른 계정을 고르면 확인을 받은 뒤에만 올린다', async () => {
+    const { phone } = await pair();
+    const other = fakeServer();
+    const device = createDevice({}, { time: phone.clock() }, {
+        storage: phone.storage,
+        backends: { google: async () => Object.assign(await other.backend(), { ref: { id: 'other', email: 'other@example.com' } }) }
+    });
+    const choice = await device.connect();
+    assert.deepEqual([choice.kind, choice.account, other.text], ['other', 'other@example.com', null]);
+    await device.sync.choose('local');
+    assert.match(other.text, /"a"/);
 });
 
 // --- 무작위 ---
@@ -528,6 +652,14 @@ test('Gist: 두 기기가 가짜 GitHub 로 연결하고 서로의 변경을 받
     assert.equal(github.gists.size, 0);
     await desk.pull();
     assert.equal(desk.sync.status().error, 'gone');
+});
+
+test('Google: 로그인 SDK 가 응답하지 않으면 기다리다 오프라인으로 보고, 다음에 다시 불러온다', async () => {
+    let loads = 0;
+    const google = createGoogle({ config: {}, fetch: null, timeout: 10, loadModule: () => { loads += 1; return new Promise(() => {}); } });
+    await assert.rejects(google.open({ ref: null }), { code: 'offline' });
+    await assert.rejects(google.load(), { code: 'offline' });
+    assert.equal(loads, 4);
 });
 
 // --- 토큰 ---
