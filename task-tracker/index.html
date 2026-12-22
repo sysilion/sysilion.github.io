@@ -17,7 +17,7 @@
     <link rel="icon" type="image/svg+xml" href="../favicon.svg">
     <script src="../favicon-flame.js" defer></script>
     <script src="https://cdn.tailwindcss.com"></script>
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet" integrity="sha512-9usAa10IRO0HhonpyAIVpjrylPvoDwiPUiKdWk5t3PyolY1cOd4DSE0Ga+ri4AuTroPR5aQvXU9xC6qOPnzFeg==" crossorigin="anonymous" referrerpolicy="no-referrer">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#111827">
     <style>
@@ -32,6 +32,13 @@
         .tab-daily  { background: linear-gradient(90deg, #7c3aed, #0891b2); color: white; }
         .tab-weekly { background: linear-gradient(90deg, #059669, #0891b2); color: white; }
         .tab-fixed  { background: linear-gradient(90deg, #b45309, #d97706); color: white; }
+        .cat-chip { display:inline-flex; align-items:center; gap:0.4rem; padding:0.35rem 0.85rem; border-radius:9999px; font-size:0.8rem; font-weight:700; transition:all 0.2s; cursor:pointer; }
+        .cat-active { background: linear-gradient(90deg, #7c3aed, #0891b2); color:#fff; }
+        .cat-inactive { background: rgba(30,41,59,0.5); border:1px solid rgba(255,255,255,0.1); color:#94a3b8; }
+        .cat-inactive:hover { color:#fff; border-color: rgba(167,139,250,0.5); }
+        .cat-count { font-size:0.7rem; font-weight:600; opacity:0.75; }
+        .cat-badge { font-size:0.65rem; font-weight:600; padding:0.15rem 0.55rem; border-radius:9999px; background:rgba(148,163,184,0.15); color:#94a3b8; transition:all 0.2s; white-space:nowrap; }
+        .cat-badge:hover { background:rgba(167,139,250,0.25); color:#c4b5fd; }
         #bg-image-overlay { position:absolute; inset:0; transition: opacity 0.6s ease; }
         .bg-img-layer { position:absolute; inset:0; background-image:url('https://nte.perfectworld.com/public/images/cover260411/box1.jpg'); background-size:cover; background-position:right center; opacity:0.45; }
         .bg-gradient-layer { position:absolute; inset:0; background:linear-gradient(to right, #0f1115 20%, rgba(15,17,21,0.92) 45%, rgba(15,17,21,0.65) 68%, rgba(15,17,21,0.15) 100%); }
@@ -76,6 +83,13 @@
                 </button>
             </div>
         </header>
+
+        <!-- 대분류 카테고리 -->
+        <div class="flex items-baseline gap-2 mb-2 px-1">
+            <span class="text-slate-500 text-xs font-semibold">대분류</span>
+            <span class="text-slate-600 text-[0.65rem]">클릭: 선택 · 더블클릭: 이름 변경</span>
+        </div>
+        <div id="category-bar" class="flex flex-wrap gap-2 mb-5"></div>
 
         <!-- 탭 네비게이션 -->
         <div class="glass flex rounded-2xl p-1 mb-6 gap-1">
@@ -147,6 +161,8 @@
             <input type="text" id="new-task-input" placeholder="어떤 일을 추가할까? 코코!"
                 onkeydown="if(event.key==='Enter') addTask()"
                 class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-white focus:outline-none focus:ring-2 focus:ring-purple-500 mb-4">
+            <p class="text-slate-500 text-xs mb-2 font-medium">대분류</p>
+            <select id="new-task-category" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-white focus:outline-none focus:ring-2 focus:ring-purple-500 mb-4"></select>
             <p class="text-slate-500 text-xs mb-2 font-medium">타입 선택</p>
             <div class="flex gap-2 mb-6">
                 <button id="type-daily"  onclick="selectType('daily')"  class="flex-1 py-2 rounded-xl text-sm font-bold transition-all bg-purple-600 text-white">
@@ -166,10 +182,25 @@
         </div>
     </div>
 
+    <!-- 대분류 이동 모달 -->
+    <div id="move-modal" class="fixed inset-0 bg-black/80 backdrop-blur-sm hidden items-center justify-center p-4 z-50">
+        <div class="glass w-full max-w-md rounded-3xl p-6 shadow-2xl">
+            <h3 class="text-xl font-bold mb-1">대분류 이동</h3>
+            <p id="move-task-name" class="text-slate-400 text-sm mb-4 break-all"></p>
+            <div id="move-category-list" class="flex flex-wrap gap-2 mb-6"></div>
+            <button onclick="closeMoveModal()" class="w-full py-3 bg-slate-800 text-slate-300 rounded-xl font-bold">취소</button>
+        </div>
+    </div>
+
     <script>
         const STORAGE_KEY = 'nte_tasks_v2';
+        const CATEGORY_KEY = 'nte_category';
+        const DEFAULT_CATEGORY_ID = 'default';
         let tasks = [];
+        let categories = [];
         let currentTab = 'daily';
+        let currentCategory = 'all';
+        let movingTaskId = null;
         let bgVisible = localStorage.getItem('nte_bg') !== 'off';
 
         function toggleBg() {
@@ -181,25 +212,72 @@
         let selectedType = 'daily';
         let lastDailyReset = '';
         let lastWeeklyReset = '';
-        let completionShown = { daily: false, weekly: false, fixed: false };
+        let completionShown = {};
         const clickTimers = {};
         let draggedTaskId = null;
         let deferredPrompt = null;
         let alarmWorker = null;
         let alarmSchedule = null;
 
+        const defaultCategories = [{ id: DEFAULT_CATEGORY_ID, name: '기본', order: 0 }];
+
         const defaultTasks = [
-            { id: 1, name: '회의 준비', done: false, type: 'daily', order: 0 },
-            { id: 2, name: '이메일 확인', done: false, type: 'daily', order: 1 },
-            { id: 3, name: '장기 목표 검토', done: true, type: 'fixed', order: 0 }
+            { id: 1, name: '회의 준비', done: false, type: 'daily', categoryId: DEFAULT_CATEGORY_ID, order: 0 },
+            { id: 2, name: '이메일 확인', done: false, type: 'daily', categoryId: DEFAULT_CATEGORY_ID, order: 1 },
+            { id: 3, name: '장기 목표 검토', done: true, type: 'fixed', categoryId: DEFAULT_CATEGORY_ID, order: 0 }
         ];
 
+        // 순서는 (대분류, 타입) 조합마다 독립적으로 매긴다
         function normalizeTaskOrder(taskList) {
-            const counter = { daily: 0, weekly: 0, fixed: 0 };
-            return taskList.map(task => ({
-                ...task,
-                order: typeof task.order === 'number' ? task.order : counter[task.type]++
-            }));
+            const counter = {};
+            return taskList.map(task => {
+                const key = `${task.categoryId}|${task.type}`;
+                if (!(key in counter)) counter[key] = 0;
+                return {
+                    ...task,
+                    order: typeof task.order === 'number' ? task.order : counter[key]++
+                };
+            });
+        }
+
+        // 저장된 대분류 목록을 정리하고, 소속이 사라진 항목은 첫 대분류로 회수한다
+        function normalizeCategories(list, taskList) {
+            let result = Array.isArray(list)
+                ? list.filter(c => c && c.id != null).map((c, index) => ({
+                    id: String(c.id),
+                    name: String(c.name || '이름 없음'),
+                    order: typeof c.order === 'number' ? c.order : index
+                }))
+                : [];
+            if (result.length === 0) {
+                result = defaultCategories.map(c => ({ ...c }));
+            }
+            result.sort((a, b) => a.order - b.order);
+            result = result.map((c, index) => ({ ...c, order: index }));
+            const known = new Set(result.map(c => c.id));
+            const fallback = result[0].id;
+            taskList.forEach(task => {
+                const id = task.categoryId == null ? null : String(task.categoryId);
+                task.categoryId = (id && known.has(id)) ? id : fallback;
+            });
+            return result;
+        }
+
+        function categoryName(id) {
+            return categories.find(c => c.id === id)?.name || '기본';
+        }
+
+        function categoryIndex(id) {
+            const index = categories.findIndex(c => c.id === id);
+            return index === -1 ? categories.length : index;
+        }
+
+        function isVisible(task) {
+            return task.type === currentTab && (currentCategory === 'all' || task.categoryId === currentCategory);
+        }
+
+        function completionKey() {
+            return `${currentCategory}|${currentTab}`;
         }
 
         // ISO 주 키 (월요일 기준)
@@ -248,7 +326,9 @@
 
             if (saved) {
                 const data = JSON.parse(saved);
-                tasks = normalizeTaskOrder(data.tasks || []);
+                tasks = (data.tasks || []).map(t => ({ ...t }));
+                categories = normalizeCategories(data.categories, tasks);
+                tasks = normalizeTaskOrder(tasks);
                 alarmSchedule = data.alarmSchedule || null;
                 lastDailyReset  = data.lastDailyReset  || todayKey;
                 lastWeeklyReset = data.lastWeeklyReset || weekKey;
@@ -264,15 +344,26 @@
                     lastWeeklyReset = weekKey;
                 }
             } else {
-                tasks = [...defaultTasks];
+                categories = defaultCategories.map(c => ({ ...c }));
+                tasks = defaultTasks.map(t => ({ ...t }));
                 lastDailyReset  = todayKey;
                 lastWeeklyReset = weekKey;
             }
             tasks = normalizeTaskOrder(tasks);
+
+            // 마지막으로 보던 대분류 복원 (사라졌으면 전체로)
+            const savedCategory = localStorage.getItem(CATEGORY_KEY);
+            currentCategory = (savedCategory === 'all' || categories.some(c => c.id === savedCategory))
+                ? savedCategory
+                : 'all';
+
             // 초기 로드 시 이미 완료 상태면 축하 효과 표시 안 함
-            ['daily', 'weekly', 'fixed'].forEach(tab => {
-                const tabTasks = tasks.filter(t => t.type === tab);
-                completionShown[tab] = tabTasks.length > 0 && tabTasks.every(t => t.done);
+            completionShown = {};
+            ['all', ...categories.map(c => c.id)].forEach(catId => {
+                ['daily', 'weekly', 'fixed'].forEach(tab => {
+                    const scoped = tasks.filter(t => t.type === tab && (catId === 'all' || t.categoryId === catId));
+                    completionShown[`${catId}|${tab}`] = scoped.length > 0 && scoped.every(t => t.done);
+                });
             });
             const taskList = document.getElementById('task-list');
             taskList.addEventListener('dragover', handleDragOver);
@@ -290,6 +381,7 @@
         function saveData() {
             localStorage.setItem(STORAGE_KEY, JSON.stringify({
                 tasks,
+                categories,
                 lastDailyReset,
                 lastWeeklyReset,
                 alarmSchedule
@@ -299,6 +391,7 @@
         function exportData() {
             const payload = {
                 tasks,
+                categories,
                 lastDailyReset,
                 lastWeeklyReset,
                 alarmSchedule,
@@ -334,12 +427,18 @@
                         name: String(t.name || ''),
                         done: Boolean(t.done),
                         type: ['daily', 'weekly', 'fixed'].includes(t.type) ? t.type : 'daily',
+                        categoryId: t.categoryId == null ? null : String(t.categoryId),
                         order: Number.isFinite(t.order) ? t.order : 0
                     }));
+                    // 대분류가 없던 시절의 백업이면 전부 기본 대분류로 들어간다
+                    categories = normalizeCategories(data.categories, tasks);
                     lastDailyReset = data.lastDailyReset || new Date().toLocaleDateString('ko-KR');
                     lastWeeklyReset = data.lastWeeklyReset || getWeekKey();
                     alarmSchedule = data.alarmSchedule || null;
                     tasks = normalizeTaskOrder(tasks);
+                    if (currentCategory !== 'all' && !categories.some(c => c.id === currentCategory)) {
+                        switchCategory('all');
+                    }
                     saveData();
                     render();
                     updateAlarmStatus();
@@ -471,6 +570,137 @@
             }
         }
 
+        const TAB_TITLES = { daily: '일간 체크리스트', weekly: '주간 체크리스트', fixed: '고정 체크리스트' };
+        const TAB_ICONS  = { daily: 'fa-sun text-purple-400', weekly: 'fa-calendar-week text-emerald-400', fixed: 'fa-thumbtack text-amber-400' };
+
+        function renderSectionTitle() {
+            const scope = currentCategory === 'all' ? '전체' : categoryName(currentCategory);
+            document.getElementById('section-title').innerHTML =
+                `<i class="fa-solid ${TAB_ICONS[currentTab]}"></i> ${TAB_TITLES[currentTab]}` +
+                `<span class="cat-badge">${escapeHtml(scope)}</span>`;
+        }
+
+        function renderCategoryBar() {
+            const bar = document.getElementById('category-bar');
+            if (!bar) return;
+            bar.innerHTML = '';
+            [{ id: 'all', name: '전체' }, ...categories].forEach(cat => {
+                const scoped = tasks.filter(t => t.type === currentTab && (cat.id === 'all' || t.categoryId === cat.id));
+                const doneCount = scoped.filter(t => t.done).length;
+                const chip = document.createElement('button');
+                const isActive = currentCategory === cat.id;
+                chip.className = `cat-chip ${isActive ? 'cat-active' : 'cat-inactive'}`;
+                chip.innerHTML = `<span>${escapeHtml(cat.name)}</span><span class="cat-count">${doneCount}/${scoped.length}</span>`;
+                chip.onclick = () => switchCategory(cat.id);
+                if (cat.id !== 'all') {
+                    chip.title = '더블클릭으로 이름 변경';
+                    chip.ondblclick = event => { event.preventDefault(); renameCategory(cat.id); };
+                    if (isActive) {
+                        const remove = document.createElement('span');
+                        remove.innerHTML = '<i class="fa-solid fa-xmark"></i>';
+                        remove.className = 'opacity-70 hover:opacity-100';
+                        remove.title = '대분류 삭제';
+                        remove.onclick = event => { event.stopPropagation(); deleteCategory(cat.id); };
+                        chip.appendChild(remove);
+                    }
+                }
+                bar.appendChild(chip);
+            });
+            const addChip = document.createElement('button');
+            addChip.className = 'cat-chip cat-inactive';
+            addChip.innerHTML = '<i class="fa-solid fa-plus"></i>';
+            addChip.title = '대분류 추가';
+            addChip.onclick = addCategory;
+            bar.appendChild(addChip);
+        }
+
+        function switchCategory(id) {
+            currentCategory = id;
+            localStorage.setItem(CATEGORY_KEY, id);
+            render();
+        }
+
+        function addCategory() {
+            const name = (prompt('새 대분류 이름을 입력하세요.') || '').trim();
+            if (!name) return;
+            if (categories.some(c => c.name === name)) {
+                alert('같은 이름의 대분류가 이미 있습니다.');
+                return;
+            }
+            const category = { id: `c${Date.now()}`, name, order: categories.length };
+            categories.push(category);
+            saveData();
+            switchCategory(category.id);
+        }
+
+        function renameCategory(id) {
+            const category = categories.find(c => c.id === id);
+            if (!category) return;
+            const name = (prompt('대분류 이름을 변경합니다.', category.name) || '').trim();
+            if (!name || name === category.name) return;
+            if (categories.some(c => c.id !== id && c.name === name)) {
+                alert('같은 이름의 대분류가 이미 있습니다.');
+                return;
+            }
+            category.name = name;
+            saveData();
+            render();
+        }
+
+        function deleteCategory(id) {
+            if (categories.length <= 1) {
+                alert('대분류는 최소 하나가 필요합니다.');
+                return;
+            }
+            const category = categories.find(c => c.id === id);
+            if (!category) return;
+            const owned = tasks.filter(t => t.categoryId === id);
+            const message = owned.length > 0
+                ? `'${category.name}' 대분류와 그 안의 항목 ${owned.length}개를 모두 삭제할까요?`
+                : `'${category.name}' 대분류를 삭제할까요?`;
+            if (!confirm(message)) return;
+            tasks = tasks.filter(t => t.categoryId !== id);
+            categories = categories.filter(c => c.id !== id).map((c, index) => ({ ...c, order: index }));
+            tasks = normalizeTaskOrder(tasks);
+            saveData();
+            switchCategory(currentCategory === id ? 'all' : currentCategory);
+        }
+
+        function openMoveModal(id, event) {
+            if (event) event.stopPropagation();
+            const task = tasks.find(t => t.id === id);
+            if (!task) return;
+            movingTaskId = id;
+            document.getElementById('move-task-name').innerText = task.name;
+            const list = document.getElementById('move-category-list');
+            list.innerHTML = '';
+            categories.forEach(cat => {
+                const chip = document.createElement('button');
+                chip.className = `cat-chip ${task.categoryId === cat.id ? 'cat-active' : 'cat-inactive'}`;
+                chip.innerText = cat.name;
+                chip.onclick = () => moveTaskToCategory(cat.id);
+                list.appendChild(chip);
+            });
+            document.getElementById('move-modal').style.display = 'flex';
+        }
+
+        function closeMoveModal() {
+            document.getElementById('move-modal').style.display = 'none';
+            movingTaskId = null;
+        }
+
+        function moveTaskToCategory(categoryId) {
+            const task = tasks.find(t => t.id === movingTaskId);
+            if (task && task.categoryId !== categoryId) {
+                const siblings = tasks.filter(t => t.categoryId === categoryId && t.type === task.type);
+                task.categoryId = categoryId;
+                task.order = Math.max(-1, ...siblings.map(t => t.order)) + 1;
+                saveData();
+            }
+            closeMoveModal();
+            render();
+        }
+
         function switchTab(tab) {
             stopCountdownTimer(); // 이전 타이머 정지
             currentTab = tab;
@@ -479,16 +709,12 @@
                 const btn = document.getElementById(`tab-${t}`);
                 btn.className = `tab-btn ${t === tab ? activeClass[t] : 'tab-inactive'}`;
             });
-            const titles  = { daily: '일간 체크리스트', weekly: '주간 체크리스트', fixed: '고정 체크리스트' };
             const labels  = { daily: '오늘의 달성도',   weekly: '이번 주 달성도',  fixed: '고정 달성도' };
-            const icons   = { daily: 'fa-sun text-purple-400', weekly: 'fa-calendar-week text-emerald-400', fixed: 'fa-thumbtack text-amber-400' };
             const barGrad = {
                 daily:  'bg-gradient-to-r from-purple-500 to-cyan-500',
                 weekly: 'bg-gradient-to-r from-emerald-500 to-cyan-500',
                 fixed:  'bg-gradient-to-r from-amber-500 to-orange-500'
             };
-            document.getElementById('section-title').innerHTML =
-                `<i class="fa-solid ${icons[tab]}"></i> ${titles[tab]}`;
             document.getElementById('progress-label').innerText = labels[tab];
             const fill = document.getElementById('progress-fill');
             fill.className = `progress-bar h-full w-0 ${barGrad[tab]}`;
@@ -513,11 +739,19 @@
         function addTask() {
             const input = document.getElementById('new-task-input');
             if (!input.value.trim()) return;
-            const nextOrder = Math.max(-1, ...tasks.filter(t => t.type === selectedType).map(t => t.order)) + 1;
-            tasks.push({ id: Date.now(), name: input.value.trim(), done: false, type: selectedType, order: nextOrder });
+            const categoryId = document.getElementById('new-task-category').value || categories[0]?.id;
+            if (!categoryId) return;
+            const siblings = tasks.filter(t => t.type === selectedType && t.categoryId === categoryId);
+            const nextOrder = Math.max(-1, ...siblings.map(t => t.order)) + 1;
+            tasks.push({ id: Date.now(), name: input.value.trim(), done: false, type: selectedType, categoryId, order: nextOrder });
             input.value = '';
             toggleModal(false);
             saveData();
+            // 다른 대분류에 추가했다면 그 대분류로 따라간다
+            if (currentCategory !== 'all' && currentCategory !== categoryId) {
+                currentCategory = categoryId;
+                localStorage.setItem(CATEGORY_KEY, currentCategory);
+            }
             switchTab(selectedType);
         }
 
@@ -531,16 +765,30 @@
 
         function resetTasks() {
             const labels = { daily: '오늘 일간', weekly: '이번 주 주간', fixed: '고정' };
-            if (confirm(`${labels[currentTab]} 항목을 모두 미완료 상태로 초기화할까요?`)) {
-                tasks = tasks.map(t => t.type === currentTab ? { ...t, done: false } : t);
+            const scope = currentCategory === 'all' ? '전체' : categoryName(currentCategory);
+            if (confirm(`[${scope}]의 ${labels[currentTab]} 항목을 모두 미완료 상태로 초기화할까요?`)) {
+                tasks = tasks.map(t => isVisible(t) ? { ...t, done: false } : t);
                 saveData();
                 render();
             }
         }
 
+        function renderCategoryOptions() {
+            const select = document.getElementById('new-task-category');
+            select.innerHTML = '';
+            categories.forEach(cat => {
+                const option = document.createElement('option');
+                option.value = cat.id;
+                option.textContent = cat.name;
+                select.appendChild(option);
+            });
+            select.value = currentCategory === 'all' ? (categories[0]?.id || '') : currentCategory;
+        }
+
         function toggleModal(show) {
             document.getElementById('modal').style.display = show ? 'flex' : 'none';
             if (show) {
+                renderCategoryOptions();
                 selectType(currentTab);
                 setTimeout(() => document.getElementById('new-task-input').focus(), 50);
             }
@@ -553,10 +801,16 @@
         }
 
         function render() {
+            renderCategoryBar();
+            renderSectionTitle();
             const list = document.getElementById('task-list');
             list.innerHTML = '';
-            const filtered = tasks.filter(t => t.type === currentTab)
-                .sort((a, b) => a.order - b.order);
+            // 전체 보기에서는 대분류 순서 → 항목 순서로 정렬한다
+            const filtered = tasks.filter(isVisible).sort((a, b) => (
+                currentCategory === 'all'
+                    ? (categoryIndex(a.categoryId) - categoryIndex(b.categoryId)) || (a.order - b.order)
+                    : a.order - b.order
+            ));
 
             if (filtered.length === 0) {
                 list.innerHTML = `
@@ -577,13 +831,16 @@
                     item.draggable = true;
                     item.onclick = () => handleTaskClick(task.id);
                     item.innerHTML = `
-                        <div class="flex items-center gap-4">
+                        <div class="flex items-center gap-4 min-w-0">
                             <i class="${task.done ? `fa-solid fa-circle-check ${checkColors[task.type]}` : 'fa-regular fa-circle'} text-xl"></i>
                             <span class="font-medium task-name cursor-text" title="더블클릭으로 편집">${escapeHtml(task.name)}</span>
                         </div>
-                        <button onclick="deleteTask(${task.id}, event)" class="text-slate-500 hover:text-red-400 p-1 transition-colors">
-                            <i class="fa-solid fa-trash-can"></i>
-                        </button>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <button onclick="openMoveModal(${task.id}, event)" class="cat-badge" title="대분류 이동">${escapeHtml(categoryName(task.categoryId))}</button>
+                            <button onclick="deleteTask(${task.id}, event)" class="text-slate-500 hover:text-red-400 p-1 transition-colors">
+                                <i class="fa-solid fa-trash-can"></i>
+                            </button>
+                        </div>
                     `;
                     item.addEventListener('dragstart', event => {
                         draggedTaskId = String(task.id);
@@ -614,12 +871,12 @@
                 document.getElementById('reset-info').innerHTML = getResetInfo();
                 startCountdownTimer(); // 카운트다운 타이머 시작
                 if (percent === 100 && total > 0) {
-                    if (!completionShown[currentTab]) {
-                        completionShown[currentTab] = true;
+                    if (!completionShown[completionKey()]) {
+                        completionShown[completionKey()] = true;
                         showCelebration();
                     }
                 } else {
-                    completionShown[currentTab] = false;
+                    completionShown[completionKey()] = false;
                 }
                 return;
             }
@@ -777,7 +1034,12 @@
         }
 
         function moveTaskOrder(dragId, dropId) {
-            const visibleTasks = tasks.filter(t => t.type === currentTab).sort((a, b) => a.order - b.order);
+            const dragged = tasks.find(t => String(t.id) === String(dragId));
+            const target = tasks.find(t => String(t.id) === String(dropId));
+            // 전체 보기에서 서로 다른 대분류끼리 끌면 순서를 건드리지 않는다
+            if (!dragged || !target || dragged.categoryId !== target.categoryId) return;
+            const visibleTasks = tasks.filter(t => t.type === currentTab && t.categoryId === dragged.categoryId)
+                .sort((a, b) => a.order - b.order);
             const fromIndex = visibleTasks.findIndex(t => String(t.id) === String(dragId));
             const toIndex = visibleTasks.findIndex(t => String(t.id) === String(dropId));
             if (fromIndex === -1 || toIndex === -1 || fromIndex === toIndex) return;
@@ -792,7 +1054,10 @@
         }
 
         function moveTaskToEnd(dragId) {
-            const visibleTasks = tasks.filter(t => t.type === currentTab).sort((a, b) => a.order - b.order);
+            const dragged = tasks.find(t => String(t.id) === String(dragId));
+            if (!dragged) return;
+            const visibleTasks = tasks.filter(t => t.type === currentTab && t.categoryId === dragged.categoryId)
+                .sort((a, b) => a.order - b.order);
             const fromIndex = visibleTasks.findIndex(t => String(t.id) === String(dragId));
             if (fromIndex === -1) return;
             const [moved] = visibleTasks.splice(fromIndex, 1);
