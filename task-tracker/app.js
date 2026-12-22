@@ -1,7 +1,7 @@
 import { dueAlarm, formatRemaining, nextReset } from './schedule.js';
 import {
-    DEFAULT_TITLE, applyResets, collectAlarms, createDefaultState, createList, effectiveSettings,
-    moveTask, newId, parseImport, rebaseResets, remainingCount, toExport
+    DEFAULT_TITLE, UNDO_MS, applyResets, canUndo, collectAlarms, createDefaultState, createList, effectiveSettings,
+    moveTask, newId, parseImport, rebaseResets, remainingCount, removeTask, restoreTask, toExport
 } from './data.js';
 import { KEYS, listBackups, loadState, read, write, writeBackup } from './store.js';
 
@@ -22,6 +22,7 @@ const ICONS = {
     up: 'M6 15l6-6 6 6',
     down: 'M6 9l6 6 6-6',
     remove: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13',
+    edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
     more: 'M5 12h.01M12 12h.01M19 12h.01',
     check: 'M5 13l4 4 10-10'
 };
@@ -32,6 +33,8 @@ let savedText = null;       // 마지막으로 읽거나 쓴 저장본. 다른 �
 let settingsListId = null;  // 설정의 '탭별 설정'에서 고른 탭
 let revealDone = false;     // '완료 항목 숨김'일 때 잠시 펼쳐 보기
 let draggedTaskId = null;
+let pressedButton = false;  // 줄 안의 버튼을 누른 채 움직여도 끌기가 시작되지 않게 한다
+let undoItems = [];         // 아직 되돌릴 수 있는 삭제. 이 창에만 있고 저장하지 않는다.
 let installPrompt = null;
 let liveLabels = [];        // 설정 화면을 다시 그리지 않고 갱신할 문구들
 
@@ -230,12 +233,21 @@ function renderCountdown() {
 }
 
 function renderTask(task) {
+    // 마우스에서는 연필, 터치에서는 ⋯ 로 보인다 (style.css)
+    const edit = iconButton('edit', `‘${task.name}’ 수정`, { className: 'button quiet more', 'data-focus': `more-${task.id}`, onclick: () => openTaskDialog(task.id) });
+    edit.append(icon('more'));
     const item = h('li', { className: `task${task.done ? ' done' : ''}`, 'data-id': task.id, draggable: true },
         h('label', {},
             h('input', { type: 'checkbox', checked: task.done, 'data-focus': `task-${task.id}`, onchange: event => checkTask(task.id, event.target.checked) }),
             h('span', { className: 'name' }, task.name)),
-        iconButton('more', `‘${task.name}’ 수정`, { className: 'button quiet more', 'data-focus': `more-${task.id}`, onclick: () => openTaskDialog(task.id) }));
+        h('div', { className: 'task-actions' }, edit,
+            iconButton('remove', `‘${task.name}’ 삭제`, { className: 'button quiet danger remove', 'data-focus': `remove-${task.id}`, onkeydown: ignoreRepeat, onclick: event => { if (!isDoubleClick(event)) deleteTask(task.id); } })));
+    item.addEventListener('pointerdown', event => { pressedButton = event.target.closest('button') !== null; });
     item.addEventListener('dragstart', event => {
+        if (pressedButton) {
+            event.preventDefault();
+            return;
+        }
         draggedTaskId = task.id;
         event.dataTransfer.effectAllowed = 'move';
         item.classList.add('dragging');
@@ -282,6 +294,86 @@ function checkTask(id, done) {
         if (task) task.done = done;
     });
     if (done && remainingCount(activeList()) === 0) toast('모두 끝냈습니다');
+}
+
+// 키를 누르고 있을 때 옮겨 간 버튼까지 이어서 눌리지 않게 한다
+function ignoreRepeat(event) {
+    if (event.repeat && event.key === 'Enter') event.preventDefault();
+}
+
+// 지우면 다음 줄이 커서 밑으로 올라오므로, 더블클릭의 두 번째 클릭이 그 줄까지 지우지 않게 한다
+const DOUBLE_CLICK_MS = 300;
+const isDoubleClick = event => event.detail > 1 && Date.now() - (undoItems.at(-1)?.removed.deletedAt ?? 0) < DOUBLE_CLICK_MS;
+
+const focusTask = (id, options) => {
+    const target = document.querySelector(`[data-focus="${CSS.escape(`task-${id}`)}"]`);
+    target?.focus(options);
+    return Boolean(target);
+};
+
+/** 확인 없이 바로 지우고 저장한다. 되돌리기 안내로 포커스를 옮겨 키보드로도 제때 누를 수 있게 한다. */
+function deleteTask(id) {
+    dropExpiredUndo();
+    const rows = [...$('groups').querySelectorAll('.task')];
+    const index = rows.findIndex(node => node.dataset.id === id);
+    const neighborId = (rows[index + 1] ?? rows[index - 1])?.dataset.id;
+    let removed = null;
+    update(draft => {
+        const result = removeTask(draft, id, undoItems.map(item => item.removed), new Date());
+        removed = result.removed;
+        draft.lists = result.state.lists;
+    });
+    drawList();
+    if (!removed) return; // 다른 창에서 이미 지웠다
+
+    const { name } = removed.task;
+    const item = { removed, neighborId };
+    const button = h('button', { type: 'button', className: 'button', 'aria-label': `‘${name}’ 삭제 실행 취소`, onkeydown: ignoreRepeat, onclick: () => undoDelete(item) }, '실행 취소');
+    item.node = h('div', { className: 'undo-item' }, h('span', { className: 'name' }, `‘${name}`), h('span', {}, '’ 삭제됨'), button);
+    item.timer = setTimeout(() => dropUndo(item), UNDO_MS);
+    undoItems.push(item);
+    $('undo').prepend(item.node);
+    $('undo').scrollTop = 0;
+    syncUndoHeight();
+    button.focus({ preventScroll: true });
+}
+
+function dropUndo(item) {
+    const focused = item.node.contains(document.activeElement);
+    clearTimeout(item.timer);
+    undoItems = undoItems.filter(other => other !== item);
+    item.node.remove();
+    syncUndoHeight();
+    if (!focused) return;
+    if (inSettings()) $('settings-title').focus({ preventScroll: true });
+    else if (!focusTask(item.neighborId, { preventScroll: true })) $(`tab-${state.activeListId}`).focus({ preventScroll: true });
+}
+
+// 기기가 잠들면 타이머가 늦으므로 깨어났을 때 시각으로도 확인한다
+function dropExpiredUndo() {
+    undoItems.filter(({ removed }) => !canUndo(removed, Date.now())).forEach(dropUndo);
+}
+
+// 다른 안내가 실행 취소 버튼을 덮지 않게 그만큼 올린다
+function syncUndoHeight() {
+    document.documentElement.style.setProperty('--undo-height', `${$('undo').offsetHeight}px`);
+}
+
+function undoDelete(item) {
+    const { removed } = item;
+    const undoable = canUndo(removed, Date.now());
+    dropUndo(item);
+    if (!undoable) return;
+    let listId = null;
+    update(draft => {
+        const result = restoreTask(draft, removed, new Date());
+        listId = result.listId;
+        draft.lists = result.state.lists;
+    });
+    if (!inSettings()) drawList();
+    const list = state.lists.find(({ id }) => id === listId);
+    const visible = !inSettings() && focusTask(removed.task.id);
+    if (list && (!visible || listId !== removed.listId)) toast(`‘${list.name}’ 탭으로 되돌렸습니다`);
 }
 
 function selectList(id) {
@@ -361,9 +453,8 @@ function openTaskDialog(id) {
         drawList();
     };
     const remove = () => {
-        if (!confirm(`‘${task.name}’ 항목을 삭제할까요?`)) return;
         dialog.close();
-        editActiveList(current => { current.tasks = current.tasks.filter(item => item.id !== id); });
+        deleteTask(id);
     };
 
     openDialog(dialog, h('form', { onsubmit: submit },
@@ -861,6 +952,7 @@ function tick() {
         if (result.resetLists.length) toast(`체크를 초기화했습니다: ${result.resetLists.join(', ')}`);
     }
     checkAlarms(now);
+    dropExpiredUndo();
     if (inSettings()) {
         if (synced) drawSettings();
     } else if (synced || result.changed) {
@@ -874,6 +966,8 @@ function route() {
     const settings = inSettings();
     $('view-list').hidden = settings;
     $('view-settings').hidden = !settings;
+    if (settings) $('view-settings').append($('undo'));
+    else $('quick-add').before($('undo'));
     window.scrollTo(0, 0);
     if (settings) {
         settingsListId = state.activeListId;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
     applyResets, collectAlarms, createDefaultState, createList, effectiveSettings, legacyDayKeyToTime,
-    legacyWeekKeyToTime, migrateLegacy, moveTask, normalizeState, parseImport, rebaseResets, toExport
+    legacyWeekKeyToTime, migrateLegacy, moveTask, normalizeState, parseImport, rebaseResets, removeTask, restoreTask, toExport, UNDO_MS, canUndo
 } from '../data.js';
 import { KEYS, listBackups, loadState, writeBackup } from '../store.js';
 
@@ -240,4 +240,144 @@ test('순서: 앞뒤로 옮기고, 다른 카테고리로 끌면 그쪽에 속�
     assert.equal(moveTask(list, 'a', 'c', true).tasks.at(-1).categoryId, 'y');
     assert.equal(moveTask(list, 'a', 'a', true), list);
     assert.equal(moveTask(list, 'a', 'zzz', true), list);
+});
+
+// --- 삭제와 실행 취소 ---
+
+const later = new Date(now.getTime() + 5000);
+
+function undoState(taskNames, categoryOf = () => 0) {
+    const state = createDefaultState(now);
+    const [list] = state.lists;
+    list.categories.push({ id: 'game', name: '게임' });
+    list.tasks = taskNames.map((name, index) => ({ id: name, name, done: false, categoryId: list.categories[categoryOf(name, index)].id }));
+    return state;
+}
+
+function removeAll(state, ids) {
+    const removed = [];
+    for (const id of ids) {
+        const result = removeTask(state, id, removed, now);
+        state = result.state;
+        removed.push(result.removed);
+    }
+    return { state, removed };
+}
+
+const permutations = items => (items.length < 2 ? [items]
+    : items.flatMap((item, index) => permutations(items.toSpliced(index, 1)).map(rest => [item, ...rest])));
+
+test('실행 취소: 모든 값이 원래 탭, 원래 자리로 돌아온다', () => {
+    const state = undoState(['A', 'B', 'C'], name => (name === 'B' ? 1 : 0));
+    Object.assign(state.lists[0].tasks[1], { done: true, memo: { any: 1 } });
+    const { state: after, removed } = removeTask(state, 'B', [], now);
+    assert.deepEqual(names(after.lists[0]), ['A', 'C']);
+    assert.deepEqual(names(state.lists[0]), ['A', 'B', 'C'], '원본은 바꾸지 않는다');
+    const other = { ...after, activeListId: after.lists[1].id };
+    const restored = restoreTask(other, removed, later);
+    assert.equal(restored.listId, state.lists[0].id);
+    assert.deepEqual(restored.state, { ...state, activeListId: state.lists[1].id }, '보고 있는 탭은 그대로 둔다');
+});
+
+test('실행 취소: 여러 개를 어떤 순서로 지우고 되돌려도 자리가 맞는다', () => {
+    const state = undoState(['A', 'B', 'C', 'D', 'E'], (_, index) => index % 2);
+    for (const deleted of [...permutations(['B', 'C', 'D']), ...permutations(['A', 'B', 'E']), ...permutations(['A', 'B', 'C', 'D', 'E'])]) {
+        const { state: after, removed } = removeAll(state, deleted);
+        for (const order of permutations(removed)) {
+            const result = order.reduce((current, item) => restoreTask(current, item, later).state, after);
+            assert.deepEqual(result, state, `${deleted} 삭제, ${order.map(({ task }) => task.id)} 되돌리기`);
+        }
+    }
+});
+
+test('실행 취소: 일부만 되돌리고 또 지워도 자리가 맞는다', () => {
+    const state = undoState(['A', 'B', 'C', 'D']);
+    const { state: after, removed: [b, c] } = removeAll(state, ['B', 'C']);
+    const withC = restoreTask(after, c, later).state;
+    const again = removeTask(withC, 'D', [b], later);
+    const result = restoreTask(restoreTask(again.state, again.removed, later).state, b, later).state;
+    assert.deepEqual(names(result.lists[0]), ['A', 'B', 'C', 'D']);
+});
+
+test('실행 취소: 그 사이 추가·수정·정렬한 내용을 덮어쓰지 않는다', () => {
+    const { state, removed: [removed] } = removeAll(undoState(['A', 'B', 'C']), ['C']);
+    const [list] = state.lists;
+    list.tasks[0].name = '고침';
+    list.tasks[0].done = true;
+    list.tasks.push({ id: 'N', name: 'N', done: false, categoryId: list.categories[0].id });
+    state.title = '새 제목';
+    const result = restoreTask(state, removed, later).state;
+    assert.deepEqual(names(result.lists[0]), ['고침', 'B', 'C', 'N']);
+    assert.equal(result.lists[0].tasks[0].done, true);
+    assert.equal(result.title, '새 제목');
+
+    // 앞에 있던 A 를 맨 뒤로 옮겼어도 B 는 C 앞으로 돌아온다
+    const moved = removeAll(undoState(['A', 'B', 'C', 'D']), ['B']);
+    moved.state.lists[0] = moveTask(moved.state.lists[0], 'A', 'D', true);
+    assert.deepEqual(names(restoreTask(moved.state, moved.removed[0], later).state.lists[0]), ['B', 'C', 'D', 'A']);
+
+    // 다른 카테고리의 이웃이 옮겨 가도 같은 카테고리 안의 순서는 지킨다
+    const mixed = removeAll(undoState(['x1', 'y1', 'x2', 'y2'], name => (name[0] === 'y' ? 1 : 0)), ['y2']);
+    mixed.state.lists[0] = moveTask(mixed.state.lists[0], 'x2', 'x1', false);
+    const order = names(restoreTask(mixed.state, mixed.removed[0], later).state.lists[0]);
+    assert.deepEqual(order.filter(name => name[0] === 'y'), ['y1', 'y2']);
+});
+
+test('실행 취소: 카테고리가 없어졌으면 같은 이름, 그것도 없으면 첫 카테고리로', () => {
+    const { state, removed: [removed] } = removeAll(undoState(['A', 'B'], () => 1), ['B']);
+    const [list] = state.lists;
+    list.categories = [list.categories[0]];
+    list.tasks[0].categoryId = list.categories[0].id;
+    let result = restoreTask(state, removed, later).state;
+    assert.equal(result.lists[0].tasks[1].categoryId, list.categories[0].id);
+    assert.deepEqual(normalizeState(JSON.parse(JSON.stringify(result)), later), result);
+    list.categories.push({ id: 'game2', name: '게임' });
+    result = restoreTask(state, removed, later).state;
+    assert.equal(result.lists[0].tasks[1].categoryId, 'game2');
+});
+
+test('실행 취소: 탭이 없어졌으면 보고 있는 탭 끝으로', () => {
+    const { state, removed: [removed] } = removeAll(undoState(['A', 'B'], () => 1), ['A']);
+    const [, list] = state.lists;
+    list.tasks.push({ id: 'N', name: 'N', done: false, categoryId: list.categories[0].id });
+    const result = restoreTask({ ...state, lists: [list], activeListId: list.id }, removed, later);
+    assert.equal(result.listId, list.id);
+    assert.deepEqual(names(result.state.lists[0]), ['N', 'A']);
+    assert.equal(result.state.lists[0].tasks[1].categoryId, list.categories[0].id);
+    assert.deepEqual(normalizeState(JSON.parse(JSON.stringify(result.state)), later), result.state);
+});
+
+test('실행 취소: 이미 있는 항목은 두 번 넣지 않고, 이미 없는 항목은 지울 것이 없다', () => {
+    const state = undoState(['A', 'B']);
+    const { state: after, removed } = removeTask(state, 'A', [], now);
+    assert.deepEqual(restoreTask(state, removed, later), { state, listId: null });
+    assert.deepEqual(removeTask(after, 'A', [], now), { state: after, removed: null });
+});
+
+test('실행 취소: 지워져 있는 동안 초기화 시각이 지났으면 체크가 풀린 채 돌아온다', () => {
+    const before = new Date(2026, 11, 22, 4, 59, 55);
+    const after = new Date(2026, 11, 22, 5, 0, 1);
+    const state = createDefaultState(before);
+    const [daily, weekly] = state.lists;
+    for (const list of [daily, weekly]) list.tasks.push({ id: list.name, name: list.name, done: true, categoryId: list.categories[0].id });
+    const first = removeTask(state, '매일', [], before);
+    const second = removeTask(first.state, '매주', [first.removed], before);
+    const reset = applyResets(second.state, after).state;
+    assert.equal(restoreTask(reset, first.removed, after).state.lists[0].tasks[0].done, false);
+    assert.equal(restoreTask(reset, second.removed, after).state.lists[1].tasks[0].done, true, '경계가 없던 탭은 그대로');
+});
+
+test('실행 취소: 10초가 되기 직전까지만 된다', () => {
+    const { removed } = removeTask(undoState(['A']), 'A', [], now);
+    assert.equal(UNDO_MS, 10000);
+    assert.equal(canUndo(removed, now.getTime() + 9999), true);
+    assert.equal(canUndo(removed, now.getTime() + 10000), false);
+});
+
+test('실행 취소: 지운 항목은 알람의 남은 개수에서 빠졌다가 되돌리면 다시 들어간다', () => {
+    const state = undoState(['A', 'B']);
+    state.settings.alarm.enabled = true;
+    const count = current => collectAlarms(current)[0].lists[0].remaining;
+    const { state: after, removed } = removeTask(state, 'A', [], now);
+    assert.deepEqual([count(state), count(after), count(restoreTask(after, removed, later).state)], [2, 1, 2]);
 });

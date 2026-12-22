@@ -307,3 +307,74 @@ export function moveTask(list, taskId, targetId, after) {
     tasks.splice(tasks.indexOf(target) + (after ? 1 : 0), 0, { ...task, categoryId: target.categoryId });
     return { ...list, tasks };
 }
+
+// --- 삭제와 실행 취소 -----------------------------------------------------------
+
+export const UNDO_MS = 10 * 1000;
+
+export const canUndo = (removed, time) => time - removed.deletedAt < UNDO_MS;
+
+/**
+ * order(삭제할 때의 순서)와 가장 덜 어긋나는 자리에 넣는다. 그 사이 순서가 바뀌었거나 이웃이 없어져도 자리를 찾는다.
+ * 화면은 카테고리별로 묶어 보여 주므로 같은 카테고리 안의 순서를 먼저 맞춘다.
+ */
+function insertByOrder(tasks, task, order) {
+    const rank = new Map(order.map((id, index) => [id, index]));
+    const own = rank.get(task.id);
+    // 이 항목이 other 뒤에 와야 하면 양수, 앞에 와야 하면 음수, 삭제 뒤에 생긴 항목이면 0
+    const pull = other => (rank.has(other.id) ? Math.sign(own - rank.get(other.id)) : 0)
+        * (other.categoryId === task.categoryId ? tasks.length + 1 : 1);
+    let best = 0;
+    let bestScore = 0;
+    let score = 0;
+    tasks.forEach((other, index) => {
+        score += pull(other);
+        if (score > bestScore) [best, bestScore] = [index + 1, score];
+    });
+    return [...tasks.slice(0, best), task, ...tasks.slice(best)];
+}
+
+/**
+ * 항목을 지우고, 되돌리는 데 필요한 기록을 함께 돌려준다. 이미 없는 항목이면 removed 는 null.
+ * pending: 아직 되돌릴 수 있는 다른 기록. 이들의 자리까지 순서에 남겨야 어떤 순서로 되돌려도 자리가 맞는다.
+ */
+export function removeTask(state, taskId, pending, now) {
+    const list = state.lists.find(({ tasks }) => tasks.some(({ id }) => id === taskId));
+    if (!list) return { state, removed: null };
+    const task = list.tasks.find(({ id }) => id === taskId);
+    const order = pending.filter(({ listId }) => listId === list.id)
+        .reduce((tasks, other) => insertByOrder(tasks, other.task, other.order), list.tasks)
+        .map(({ id }) => id);
+    const removed = {
+        task: structuredClone(task),
+        order,
+        listId: list.id,
+        categoryName: list.categories.find(({ id }) => id === task.categoryId)?.name,
+        reset: effectiveSettings(state, list).reset,
+        lastResetAt: list.lastResetAt,
+        deletedAt: now.getTime()
+    };
+    const next = { ...list, tasks: list.tasks.filter(item => item !== task) };
+    return { state: { ...state, lists: state.lists.map(item => (item === list ? next : item)) }, removed };
+}
+
+/**
+ * 지운 항목 하나만 지금 상태에 다시 넣는다. listId 는 들어간 탭이고, 같은 항목이 이미 있으면 null.
+ * 원래 탭이 없으면 보고 있는 탭 끝에, 원래 카테고리가 없으면 같은 이름이나 첫 카테고리에 넣는다.
+ */
+export function restoreTask(state, removed, now) {
+    if (state.lists.some(({ tasks }) => tasks.some(({ id }) => id === removed.task.id))) return { state, listId: null };
+    const origin = state.lists.find(({ id }) => id === removed.listId);
+    const list = origin ?? state.lists.find(({ id }) => id === state.activeListId);
+    const category = (origin && list.categories.find(({ id }) => id === removed.task.categoryId))
+        ?? list.categories.find(({ name }) => name === removed.categoryName)
+        ?? list.categories[0];
+    const task = {
+        ...removed.task,
+        categoryId: category.id,
+        // 지워져 있는 동안 초기화 시각이 지났으면 다른 항목처럼 체크가 풀려야 한다
+        done: removed.task.done && !needsReset(removed.reset, removed.lastResetAt, now)
+    };
+    const tasks = origin ? insertByOrder(list.tasks, task, removed.order) : [...list.tasks, task];
+    return { state: { ...state, lists: state.lists.map(item => (item === list ? { ...list, tasks } : item)) }, listId: list.id };
+}
