@@ -141,8 +141,26 @@ input::placeholder { color: var(--muted); opacity: 1; }
 }
 .task input:checked::after { content: ""; display: block; width: 6px; height: 11px; margin: 0 0 0 6px; border: solid var(--pen-ink); border-width: 0 2.5px 2.5px 0; transform: rotate(42deg); }
 .task.done .name { color: var(--muted); text-decoration: line-through; text-decoration-thickness: 1px; }
-.task .more { width: 44px; padding: 0; color: var(--muted); }
-.task .more svg { stroke-width: 3.5; }
+.task-actions { display: flex; flex: none; }
+.task-actions .button { width: 44px; padding: 0; color: var(--muted); }
+/* 터치 화면: ⋯ 로 수정 화면을 열고 그 안에서 삭제한다 */
+.task .remove, .task .more svg:first-child { display: none; }
+.task .more svg:last-child { stroke-width: 3.5; }
+/* 마우스: 줄에 올리거나 키보드로 들어오면 수정·삭제가 보인다. 자리는 늘 비워 두어 글자가 밀리지 않는다. */
+@media (hover: hover) {
+    .task .remove { display: inline-flex; }
+    .task .more svg:first-child { display: block; }
+    .task .more svg:last-child { display: none; }
+    .task-actions .button { opacity: 0; }
+    .task:hover .task-actions .button, .task-actions .button:focus-visible { opacity: 1; }
+    .task:has(:focus-visible) .task-actions .button { opacity: 1; }
+    .task-actions .more:hover { color: var(--pen); }
+    .task-actions .remove:hover { color: var(--alert); }
+}
+/* 마우스와 터치를 함께 쓰는 기기: 보이지 않는 버튼을 손가락으로 누르지 않도록 늘 보여 준다 */
+@media (hover: hover) and (any-pointer: coarse) {
+    .task-actions .button { opacity: 1; }
+}
 .task.dragging { opacity: .4; }
 .task.drop-before { box-shadow: 0 -2px var(--pen); }
 .task.drop-after { box-shadow: 0 2px var(--pen); }
@@ -150,8 +168,17 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .empty strong { display: block; color: var(--ink); font-size: 18px; }
 .toggle-done { margin: 0 14px 12px; color: var(--muted); }
 
+.dock { position: sticky; bottom: 0; background: var(--paper); border-radius: 0 0 8px 8px; }
+.undo { max-height: min(176px, 32vh); overflow-y: auto; }
+.undo-item { display: flex; align-items: center; min-height: 48px; padding: 2px 2px 2px 16px; margin: 0 28px 4px; border-radius: 6px; background: var(--ink); color: var(--paper); font-weight: 600; }
+.undo-item span { flex: none; }
+.undo-item .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.undo-item .button { margin-left: auto; border-color: transparent; background: none; text-decoration: underline; text-underline-offset: 3px; }
+.undo-item .button:hover { color: inherit; border-color: currentColor; }
+.undo-item .button:focus-visible { outline-color: currentColor; outline-offset: -4px; }
+#view-settings > .undo { position: sticky; bottom: 8px; margin-top: 8px; }
 .quick-add {
-    position: sticky; bottom: 0; display: flex; gap: 8px; padding: 14px 28px calc(14px + env(safe-area-inset-bottom));
+    display: flex; gap: 8px; padding: 14px 28px calc(14px + env(safe-area-inset-bottom));
     background: var(--paper); border-top: 1px solid var(--rule); border-radius: 0 0 8px 8px;
 }
 .quick-add input { flex: 1; min-width: 0; }
@@ -195,7 +222,7 @@ dialog .actions .push { margin-left: auto; }
 .notice .button { border-color: currentColor; background: none; min-height: 36px; }
 .notice .button:hover { color: inherit; }
 .toast {
-    position: fixed; left: 50%; bottom: 96px; max-width: calc(100vw - 32px); width: max-content; padding: 12px 18px; border-radius: 6px;
+    position: fixed; left: 50%; bottom: calc(96px + var(--undo-height, 0px)); max-width: calc(100vw - 32px); width: max-content; padding: 12px 18px; border-radius: 6px;
     background: var(--ink); color: var(--paper); font-weight: 600; opacity: 0; transform: translate(-50%, 8px); pointer-events: none; transition: opacity .2s, transform .2s;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
@@ -213,8 +240,10 @@ dialog .actions .push { margin-left: auto; }
     .groups { padding: 8px 4px 16px 16px; }
     .progress { width: 100%; }
     .group { padding-right: 12px; }
-    .task .more { margin-right: -12px; }
+    .task-actions { margin-right: -12px; }
     .toggle-done { margin: 0 2px 8px; align-self: flex-start; }
+    .dock { border-radius: 0; }
+    .undo-item { margin: 0 12px 4px; }
     .quick-add { padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border-radius: 0; }
     .quick-add select { width: 104px; }
     #tab-jump { width: 92px; }

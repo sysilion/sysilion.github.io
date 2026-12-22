@@ -58,11 +58,14 @@
             </div>
             <div id="groups" class="groups"></div>
             <button id="toggle-done" class="button quiet toggle-done" type="button" hidden></button>
-            <form id="quick-add" class="quick-add" autocomplete="off">
-                <select id="quick-category" aria-label="추가할 카테고리"></select>
-                <input id="quick-name" type="text" maxlength="200" enterkeyhint="done" aria-label="새 할 일" placeholder="할 일 추가">
-                <button class="button primary" type="submit">추가</button>
-            </form>
+            <div class="dock">
+                <div id="undo" class="undo" role="group" aria-label="삭제한 항목" aria-live="polite"></div>
+                <form id="quick-add" class="quick-add" autocomplete="off">
+                    <select id="quick-category" aria-label="추가할 카테고리"></select>
+                    <input id="quick-name" type="text" maxlength="200" enterkeyhint="done" aria-label="새 할 일" placeholder="할 일 추가">
+                    <button class="button primary" type="submit">추가</button>
+                </form>
+            </div>
         </main>
     </div>
 
