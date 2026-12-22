@@ -21,7 +21,7 @@ const ERRORS = {
     auth: ['GitHub 토큰이 만료되었거나 지워졌습니다. 새 토큰을 넣어 주세요.', 'login'],
     forbidden: ['토큰에 Gist 쓰기 권한이 없습니다. 아래 권한을 넣은 토큰으로 바꿔 주세요.', 'login'],
     'signed-out': ['Google 로그인이 풀렸습니다. 연결할 때 쓴 계정으로 다시 로그인해 주세요.', 'login'],
-    denied: ['동기화 서버가 요청을 거부했습니다. 서버 설정이 아직 끝나지 않았을 수 있습니다. 데이터는 이 기기에 그대로 있습니다. 나중에 ‘지금 동기화’를 눌러 주세요.'],
+    denied: ['동기화 서버가 요청을 거부했습니다. 서버 설정이 아직 끝나지 않았을 수 있습니다. 데이터는 이 기기에 그대로 있습니다. 나중에 다시 시도해 주세요.'],
     gone: ['저장된 데이터가 없습니다. 다른 기기에서 지웠을 수 있습니다. 이 기기 데이터를 다시 올리려면 다시 연결해 주세요.', 'reconnect'],
     broken: ['저장된 데이터가 손상되어 읽지 않았습니다. 이 기기 데이터는 그대로입니다. 다시 연결하면 이 기기 데이터로 바꿀 수 있습니다.', 'reconnect'],
     lost: ['이 브라우저의 동기화 기록이 없어졌습니다. 다시 연결해 주세요.', 'reconnect'],
@@ -52,7 +52,7 @@ export function createSyncPanel({ storage, host, ui: { h, row, select, section, 
 
     const sync = createSync({
         storage,
-        host: { ...host, onStatus: () => update() },
+        host: { ...host, onStatus: () => { update(); host.onStatus(); } },
         backends: {
             google: options => google.open(options),
             gist: async ({ ref, token }) => createGist({ fetch: network, token: token ?? '', ref })
@@ -131,8 +131,8 @@ export function createSyncPanel({ storage, host, ui: { h, row, select, section, 
             ? [option('local', '이 기기 데이터로 바꾸기', `손상된 데이터를 버리고 ${count(local)}를 올립니다.`)]
             : [
                 option('merge', '합치기', `${count(merged)}가 됩니다. 양쪽에 있는 같은 항목은 이 기기 것을 씁니다.`),
-                option('local', '이 기기 기준', `${count(local)}만 남습니다. 저장된 ${count(stored)}는 연결된 다른 기기에서도 바뀝니다.`),
-                option('stored', '저장된 것 기준', `${count(stored)}만 남습니다. 이 기기의 ${count(local)}는 바뀝니다.`)
+                option('local', '이 기기 기준', `${count(local)}만 남습니다. 저장된 ${count(stored)}는 연결된 다른 기기에서도 사라집니다.`),
+                option('stored', '저장된 것 기준', `${count(stored)}만 남습니다. 이 기기의 ${count(local)}는 자동 백업에만 남습니다.`)
             ];
         dialog.onclose = () => {
             if (!chosen) sync.cancel();

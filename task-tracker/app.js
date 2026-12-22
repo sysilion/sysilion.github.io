@@ -215,6 +215,7 @@ function applySynced(next) {
 }
 
 const hasSync = () => read(storage, KEYS.sync) !== null;
+const storagePlace = () => (hasSync() ? '이 브라우저에 저장하고, 위에서 고른 곳에 동기화합니다.' : '모든 내용은 이 브라우저에만 저장됩니다.');
 
 async function loadSync() {
     if (syncPanel) return;
@@ -229,7 +230,11 @@ async function loadSync() {
                     return state;
                 },
                 apply: applySynced,
-                backup: texts => texts.every(text => writeBackup(storage, KEYS.backupChange, text))
+                backup: texts => texts.every(text => writeBackup(storage, KEYS.backupChange, text)),
+                onStatus() {
+                    const place = document.querySelector('#settings-data > p');
+                    if (place) place.textContent = storagePlace();
+                }
             }
         });
     } catch (error) {
@@ -848,7 +853,7 @@ function renderSettings() {
         [KEYS.backupLegacy, '예전 버전 원본'],
         [KEYS.backupBroken, '손상된 원본']
     ].flatMap(([key, label]) => listBackups(storage, key).map((backup, index) => ({ ...backup, label: index ? `${label} (${index + 1}번째 최근)` : label })));
-    const data = section('data', '데이터', hasSync() ? '이 브라우저에 저장하고, 위에서 고른 곳에 동기화합니다.' : '모든 내용은 이 브라우저에만 저장됩니다.',
+    const data = section('data', '데이터', storagePlace(),
         h('div', { className: 'actions' },
             h('button', { type: 'button', className: 'button', onclick: () => download(toExport(state, new Date()), 'task-tracker.json') }, '내보내기'),
             h('button', { type: 'button', className: 'button', 'data-focus': 'import', onclick: () => $('import-file').click() }, '가져오기'),
@@ -1041,6 +1046,10 @@ function playSound(sound) {
 
 // --- 시작 --------------------------------------------------------------------------
 
+// 동기화를 켠 기기에서만 먼저 불러온다. 초기화가 다른 기기의 새 체크를 풀지 않으려면 동기화 기록이 있어야 한다.
+// 기다리는 동안 이벤트가 먼저 오지 않도록 아래의 이벤트 등록보다 앞에 둔다.
+if (hasSync()) await loadSync();
+
 /** 초기화와 알람을 확인한다. 1초 타이머, 워커, 탭이 다시 보일 때 모두 여기로 온다. */
 function tick() {
     const now = new Date();
@@ -1133,8 +1142,6 @@ window.addEventListener('beforeinstallprompt', event => {
     installPrompt = event;
 });
 
-// 동기화를 켠 기기에서만 먼저 불러온다. 초기화가 다른 기기의 새 체크를 풀지 않으려면 동기화 기록이 있어야 한다.
-if (hasSync()) await loadSync();
 load(new Date());
 applyAppearance();
 route();

@@ -19,3 +19,17 @@ jobs:
       - run: npm test
       - name: hub.css is up to date
         run: npm run build:css && git diff --exit-code hub.css
+
+  rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: Firestore rules reject everything but the owner's document
+        run: npm run test:rules
