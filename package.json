@@ -1,0 +1,9 @@
+{
+  "name": "sysilion.github.io",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "build:css": "npx --yes tailwindcss@3.4.17 --content index.html -o hub.css --minify"
+  }
+}
